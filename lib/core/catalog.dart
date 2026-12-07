@@ -58,5 +58,6 @@ const List<Interest> kInterests = [
 
 /// Profile avatars (index stored in AppState.avatarIndex).
 const List<String> kAvatars = [
-  '🐱', '🐶', '🐰', '🐼', '🦊', '🐻', '🐨', '🐯', '🐸', '🐵', '🐧', '🦄'
+  '🐱', '🐶', '🐰', '🐼', '🦊', '🐻', '🐨', '🐯', '🐸', '🐵', '🐧', '🦄',
+  '🐹', '🐷', '🐮', '🦁', '🐙', '🐲', '👧', '👦', '🧒', '🧑‍🎨', '🦸', '🧚',
 ];

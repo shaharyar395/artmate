@@ -5,6 +5,7 @@ import '../core/app_state.dart';
 import '../core/sound.dart';
 import '../core/strings.dart';
 import '../core/theme.dart';
+import 'anim.dart';
 
 /// Shows `assets/images/<asset>` if you added it, otherwise [fallback].
 class ArtSlot extends StatelessWidget {
@@ -340,13 +341,22 @@ class OnboardingScaffold extends StatelessWidget {
                 ),
               Padding(
                 padding: EdgeInsets.fromLTRB(20, step != null ? 22 : 18, 20, 0),
-                child: Text(title, style: nunito(26, weight: FontWeight.w800)),
+                child: StaggerIn(
+                  key: ValueKey(title),
+                  offset: const Offset(-0.08, 0),
+                  child: Text(title, style: nunito(26, weight: FontWeight.w800)),
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                child: Text(subtitle,
-                    style: nunito(16,
-                        weight: FontWeight.w500, color: AppColors.sub)),
+                child: StaggerIn(
+                  key: ValueKey(subtitle),
+                  delay: const Duration(milliseconds: 90),
+                  offset: const Offset(-0.08, 0),
+                  child: Text(subtitle,
+                      style: nunito(16,
+                          weight: FontWeight.w500, color: AppColors.sub)),
+                ),
               ),
               Expanded(child: child),
               Padding(

@@ -7,31 +7,30 @@ import '../core/catalog.dart';
 import '../core/sound.dart';
 import '../core/strings.dart';
 import '../core/theme.dart';
+import '../widgets/avatar.dart';
 import '../widgets/common.dart';
 import 'draw_together_screen.dart';
-import 'battle/select_room_screen.dart';
-import 'buddies_screen.dart';
-import 'premium_screen.dart';
-import 'profile_screen.dart';
-import 'trace_art_screen.dart';
+import 'tabs/challenge_tab.dart';
+import 'tabs/friend_tab.dart';
+import 'tabs/learn_tab.dart';
 
-/// Home / lobby: profile pill, gift button, Premium, and the 3 mode banners.
+/// The main page after onboarding: four tabs (Home, Friends, Learn,
+/// Challenges) with a bottom bar. Home is the Draw Together picture grid.
 class LobbyScreen extends StatefulWidget {
   const LobbyScreen({super.key});
+
+  /// Which tab is showing; other pages set this to switch tabs.
+  static final ValueNotifier<int> tab = ValueNotifier(0);
 
   @override
   State<LobbyScreen> createState() => _LobbyScreenState();
 }
 
-class _LobbyScreenState extends State<LobbyScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _spin = AnimationController(
-      vsync: this, duration: const Duration(seconds: 6))
-    ..repeat();
-
+class _LobbyScreenState extends State<LobbyScreen> {
   @override
   void initState() {
     super.initState();
+    LobbyScreen.tab.value = 0;
     // Background music begins when the Lobby shows.
     Sound.instance.startMusic();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -42,198 +41,134 @@ class _LobbyScreenState extends State<LobbyScreen>
 
   Future<void> _askNotifications() async {
     final s = AppScope.read(context);
-    if (s.askedNotifications) return;
+    if (s.askedNotifications) {
+      await _showFrameGift();
+      return;
+    }
     s.markAskedNotifications();
     await Future.delayed(const Duration(milliseconds: 600));
     await Permission.notification.request();
+    await _showFrameGift();
   }
 
-  @override
-  void dispose() {
-    _spin.dispose();
-    super.dispose();
-  }
-
-  String _greetingKey() {
-    final h = DateTime.now().hour;
-    if (h < 12) return 'goodMorning';
-    if (h < 18) return 'goodAfternoon';
-    return 'goodEvening';
+  /// "You got a new frame!" (from the onboarding welcome gift), once.
+  Future<void> _showFrameGift() async {
+    if (!mounted) return;
+    final s = AppScope.read(context);
+    if (!s.frameGiftPending) return;
+    s.markFrameGiftSeen();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 44),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(tr(ctx, 'gotFrame'),
+                  style: nunito(16,
+                      weight: FontWeight.w700, color: AppColors.sub)),
+              const SizedBox(height: 14),
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.3, end: 1),
+                duration: const Duration(milliseconds: 700),
+                curve: Curves.elasticOut,
+                builder: (_, v, child) => Transform.scale(scale: v, child: child),
+                child: FramedAvatar(
+                  size: 110,
+                  emoji: kAvatars[s.avatarIndex % kAvatars.length],
+                  photoPath: s.avatarPhotoPath,
+                  frame: 'leaf',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(s.username,
+                        overflow: TextOverflow.ellipsis,
+                        style: nunito(20, weight: FontWeight.w900)),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(Icons.verified_rounded,
+                      size: 18, color: AppColors.selectBlue),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(tr(ctx, 'wearFrame'),
+                  textAlign: TextAlign.center,
+                  style: nunito(14,
+                      weight: FontWeight.w500, color: AppColors.sub)),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: Text(tr(ctx, 'notNow'),
+                          style: nunito(16,
+                              weight: FontWeight.w700, color: AppColors.sub)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.selectBlue,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(22)),
+                      ),
+                      onPressed: () {
+                        s.tap();
+                        s.setFrame('leaf');
+                        Navigator.pop(ctx);
+                      },
+                      child: Text(tr(ctx, 'useBtn'),
+                          style: nunito(16,
+                              weight: FontWeight.w800, color: Colors.white)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final s = AppScope.of(context);
-    return Scaffold(
-      backgroundColor: AppColors.lobbyBg,
-      body: SafeArea(
-        child: Column(
+    AppScope.of(context); // rebuild on language change
+    return ValueListenableBuilder<int>(
+      valueListenable: LobbyScreen.tab,
+      builder: (context, tab, _) => Scaffold(
+        backgroundColor: AppColors.pageBg,
+        body: Column(
           children: [
-            // ------------------------------------------------ top bar
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-              child: Row(
-                children: [
-                  Pressable(
-                    onTap: () => Navigator.of(context)
-                        .push(fadeRoute(const ProfileScreen())),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(30),
-                        boxShadow: [
-                          BoxShadow(
-                              color: Colors.black.withOpacity(0.05),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2)),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Emoji(kAvatars[s.avatarIndex % kAvatars.length],
-                              size: 34),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(tr(context, _greetingKey()),
-                                  style: nunito(12,
-                                      weight: FontWeight.w500,
-                                      color: AppColors.sub)),
-                              ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 110),
-                                child: Text(s.username,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: nunito(15,
-                                        weight: FontWeight.w700)),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(width: 10),
-                          const Icon(Icons.chevron_right_rounded,
-                              color: AppColors.selectBlue, size: 22),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  // Rotating gift / event button
-                  Pressable(
-                    onTap: () => Navigator.of(context)
-                        .push(slideRoute(const BuddiesScreen())),
-                    child: Container(
-                      width: 42,
-                      height: 42,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: LinearGradient(
-                          colors: [Color(0xFF2D8BFF), Color(0xFF1360E0)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                      ),
-                      alignment: Alignment.center,
-                      child: RotationTransition(
-                        turns: _spin,
-                        child: const ArtSlot(
-                          asset: 'lobby_event.png',
-                          fallback: Emoji('⭐', size: 22),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  // Premium
-                  Pressable(
-                    onTap: () => Navigator.of(context)
-                        .push(slideRoute(const PremiumScreen())),
-                    child: Container(
-                      height: 44,
-                      padding: const EdgeInsets.fromLTRB(6, 4, 16, 4),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        gradient: const LinearGradient(
-                          colors: [AppColors.premiumA, AppColors.premiumB],
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                        ),
-                        border: Border.all(
-                            color: const Color(0xFFFFD27A), width: 1.5),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 30,
-                            height: 30,
-                            decoration: const BoxDecoration(
-                                color: Color(0xFFFFE9B8),
-                                shape: BoxShape.circle),
-                            alignment: Alignment.center,
-                            child: const Emoji('👑', size: 17),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(tr(context, 'premium'),
-                              style: nunito(18,
-                                  weight: FontWeight.w800,
-                                  color: Colors.white)),
-                        ],
-                      ),
-                    ),
-                  ),
+            Expanded(
+              child: IndexedStack(
+                index: tab,
+                children: const [
+                  DrawTogetherScreen(home: true),
+                  FriendTab(),
+                  LearnTab(),
+                  ChallengeTab(),
                 ],
               ),
             ),
-            // ------------------------------------------------ banners
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                children: [
-                  _ModeBanner(
-                    asset: 'banner_draw_together.png',
-                    title: 'DRAW\nTOGETHER',
-                    colors: const [Color(0xFFFFE03A), Color(0xFFFFC928)],
-                    border: const Color(0xFFFF6AD5),
-                    live: true,
-                    showDrawNow: true,
-                    art: const _EmojiCluster(['🐈‍⬛', '🐱', '✏️']),
-                    onTap: () async {
-                      await Navigator.of(context)
-                          .push(slideRoute(const DrawTogetherScreen()));
-                      if (context.mounted) Ads.showInterstitial();
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  _ModeBanner(
-                    asset: 'banner_trace_art.png',
-                    title: 'TRACE\nART',
-                    colors: const [Color(0xFF63D3FF), Color(0xFFA6ECFF)],
-                    border: const Color(0xFF9FDFFF),
-                    art: const _EmojiCluster(['🌿', '🐶', '✏️']),
-                    onTap: () async {
-                      await Navigator.of(context)
-                          .push(slideRoute(const TraceArtScreen()));
-                      if (context.mounted) Ads.showInterstitial();
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  _ModeBanner(
-                    asset: 'banner_art_battle.png',
-                    title: 'ART\nBATTLE',
-                    colors: const [Color(0xFFC6F78F), Color(0xFFA5EE68)],
-                    border: const Color(0xFF7FDD5E),
-                    art: const _BattleArt(),
-                    onTap: () async {
-                      await Navigator.of(context)
-                          .push(slideRoute(const SelectRoomScreen()));
-                      if (context.mounted) Ads.showInterstitial();
-                    },
-                  ),
-                ],
-              ),
+            const Center(child: AdBanner()),
+            _BottomNav(
+              index: tab,
+              onTap: (i) {
+                AppScope.read(context).tap();
+                LobbyScreen.tab.value = i;
+              },
             ),
           ],
         ),
@@ -242,8 +177,85 @@ class _LobbyScreenState extends State<LobbyScreen>
   }
 }
 
-class _ModeBanner extends StatelessWidget {
-  const _ModeBanner({
+/// Home · Friends · Learn · Challenges.
+class _BottomNav extends StatelessWidget {
+  const _BottomNav({required this.index, required this.onTap});
+  final int index;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = [
+      (Icons.home_rounded, 'tabHome', AppColors.blue),
+      (Icons.people_alt_rounded, 'tabFriend', AppColors.teal),
+      (Icons.draw_rounded, 'tabLearn', AppColors.coral),
+      (Icons.emoji_events_rounded, 'tabChallenge', AppColors.coin),
+    ];
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppColors.navBg,
+        boxShadow: [
+          BoxShadow(
+              color: Color(0x14000000), blurRadius: 10, offset: Offset(0, -2)),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 62,
+          child: Row(
+            children: [
+              for (var i = 0; i < items.length; i++)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onTap(i),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutBack,
+                          width: i == index ? 52 : 36,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: i == index
+                                ? items[i].$3.withOpacity(0.16)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(items[i].$1,
+                              size: 24,
+                              color: i == index
+                                  ? items[i].$3
+                                  : AppColors.navIdle),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(tr(context, items[i].$2),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: nunito(11.5,
+                                weight: i == index
+                                    ? FontWeight.w900
+                                    : FontWeight.w700,
+                                color: i == index
+                                    ? AppColors.ink
+                                    : AppColors.navIdle)),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ModeBanner extends StatelessWidget {
+  const ModeBanner({
     required this.asset,
     required this.title,
     required this.colors,
@@ -361,8 +373,8 @@ class _ModeBanner extends StatelessWidget {
   }
 }
 
-class _EmojiCluster extends StatelessWidget {
-  const _EmojiCluster(this.emojis);
+class EmojiCluster extends StatelessWidget {
+  const EmojiCluster(this.emojis);
   final List<String> emojis;
 
   @override
@@ -382,8 +394,8 @@ class _EmojiCluster extends StatelessWidget {
 }
 
 /// Placeholder Art Battle art: 3 cards + 2/1/3 podium.
-class _BattleArt extends StatelessWidget {
-  const _BattleArt();
+class BattleArt extends StatelessWidget {
+  const BattleArt();
 
   Widget _card(String e, double angle) => Transform.rotate(
         angle: angle,

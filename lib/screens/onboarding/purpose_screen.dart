@@ -4,6 +4,7 @@ import '../../core/app_state.dart';
 import '../../core/catalog.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
+import '../../widgets/anim.dart';
 import '../../widgets/common.dart';
 import 'interests_screen.dart';
 
@@ -36,7 +37,9 @@ class _PurposeScreenState extends State<PurposeScreen> {
         itemBuilder: (context, i) {
           final p = kPurposes[i];
           final sel = _selected == i;
-          return Pressable(
+          return StaggerIn(
+            index: i,
+            child: Pressable(
             onTap: () => setState(() => _selected = i),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -71,7 +74,7 @@ class _PurposeScreenState extends State<PurposeScreen> {
                 ],
               ),
             ),
-          );
+          ));
         },
       ),
     );

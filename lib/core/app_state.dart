@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../ads/ads.dart';
 import 'sound.dart';
 
 /// Global, persisted app state. Accessed through [AppScope.of].
@@ -25,7 +24,42 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   // Profile
   String username = '';
   int avatarIndex = 0;
+
+  /// Photo picked in onboarding / profile (file name in [docsDir]), or null
+  /// to show the emoji avatar [avatarIndex]. Only shown on this phone.
+  String? avatarPhoto;
+
+  // Rewards & streak (from the onboarding welcome gift)
+  int coins = 0;
+  int freezes = 0;
+  /// Avatar frames owned ('leaf' = the welcome frame) and the one worn.
+  Set<String> frames = {};
+  String? frame;
+  /// True until the "You got a new frame!" pop-up has been shown.
+  bool frameGiftPending = false;
+  int streakDays = 0;
+  int goalDays = 3;
+  /// Day of the last streak update, 'yyyy-mm-dd'.
+  String streakLast = '';
   int lessons = 0;
+
+  /// 6-character code friends type to add you (Friend tab).
+  String friendCode = '';
+  /// Shown to other players in the Global Lobby ("Others can see me").
+  bool visibleInLobby = true;
+
+  // Challenges: today's counters (reset each day) and all-time totals.
+  String dayKey = '';
+  int todayDrawings = 0;
+  int todayFriendDraws = 0;
+  int todayFriendsAdded = 0;
+  int todayShares = 0;
+  int totalFriendDraws = 0;
+  int totalShares = 0;
+  /// Challenge ids already rewarded (today's ids end with the date).
+  Set<String> claimed = {};
+  /// Day the Lesson of the day bonus was earned.
+  String lessonOfDayDone = '';
   /// People you finished a Draw Together picture with.
   List<Buddy> buddyList = [];
   int get buddies => buddyList.length;
@@ -75,7 +109,35 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await _p.setString('username', username);
     }
     avatarIndex = _p.getInt('avatar') ?? 0;
+    avatarPhoto = _p.getString('avatarPhoto');
+    coins = _p.getInt('coins') ?? 0;
+    freezes = _p.getInt('freezes') ?? 0;
+    frames = (_p.getStringList('frames') ?? const []).toSet();
+    frame = _p.getString('frame');
+    frameGiftPending = _p.getBool('frameGiftPending') ?? false;
+    streakDays = _p.getInt('streakDays') ?? 0;
+    goalDays = _p.getInt('goalDays') ?? 3;
+    streakLast = _p.getString('streakLast') ?? '';
     lessons = _p.getInt('lessons') ?? 0;
+    friendCode = _p.getString('friendCode') ?? '';
+    if (friendCode.isEmpty) {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      final r = Random();
+      friendCode =
+          List.generate(6, (_) => chars[r.nextInt(chars.length)]).join();
+      await _p.setString('friendCode', friendCode);
+    }
+    visibleInLobby = _p.getBool('visibleInLobby') ?? true;
+    dayKey = _p.getString('dayKey') ?? '';
+    todayDrawings = _p.getInt('todayDrawings') ?? 0;
+    todayFriendDraws = _p.getInt('todayFriendDraws') ?? 0;
+    todayFriendsAdded = _p.getInt('todayFriendsAdded') ?? 0;
+    todayShares = _p.getInt('todayShares') ?? 0;
+    totalFriendDraws = _p.getInt('totalFriendDraws') ?? 0;
+    totalShares = _p.getInt('totalShares') ?? 0;
+    claimed = (_p.getStringList('claimed') ?? const []).toSet();
+    lessonOfDayDone = _p.getString('lessonOfDayDone') ?? '';
+    _rollDay();
     buddyList = [
       for (final raw in _p.getStringList('buddyList') ?? const <String>[])
         if (Buddy.tryParse(raw) != null) Buddy.tryParse(raw)!
@@ -114,7 +176,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _startTimer();
       Sound.instance.onForeground();
-      Ads.showAppOpen();
+      refreshDay();
     } else {
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.hidden ||
@@ -174,6 +236,173 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void completeLesson() {
     lessons++;
     _p.setInt('lessons', lessons);
+    touchStreak();
+    // Challenge "Finish a drawing": 10 coins for every finished drawing.
+    _rollDay();
+    todayDrawings++;
+    _p.setInt('todayDrawings', todayDrawings);
+    addCoins(10);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- challenges
+  /// Starts a new day of challenges when the date changed.
+  void _rollDay() {
+    final today = _day(DateTime.now());
+    if (dayKey == today) return;
+    dayKey = today;
+    todayDrawings = 0;
+    todayFriendDraws = 0;
+    todayFriendsAdded = 0;
+    todayShares = 0;
+    // Keep only the big-goal claims.
+    claimed = claimed.where((c) => c.startsWith('big_')).toSet();
+    _p.setString('dayKey', dayKey);
+    _p.setInt('todayDrawings', 0);
+    _p.setInt('todayFriendDraws', 0);
+    _p.setInt('todayFriendsAdded', 0);
+    _p.setInt('todayShares', 0);
+    _p.setStringList('claimed', claimed.toList());
+  }
+
+  /// Call when the app comes back so the daily challenges reset at midnight.
+  void refreshDay() {
+    final before = dayKey;
+    _rollDay();
+    if (before != dayKey) notifyListeners();
+  }
+
+  void addCoins(int n) {
+    coins += n;
+    _p.setInt('coins', coins);
+    notifyListeners();
+  }
+
+  /// A Draw Together or Art Battle round with a real person finished.
+  void noteFriendDraw() {
+    _rollDay();
+    todayFriendDraws++;
+    totalFriendDraws++;
+    _p.setInt('todayFriendDraws', todayFriendDraws);
+    _p.setInt('totalFriendDraws', totalFriendDraws);
+    notifyListeners();
+  }
+
+  /// A drawing was shared from a result page.
+  void noteShare() {
+    _rollDay();
+    todayShares++;
+    totalShares++;
+    _p.setInt('todayShares', todayShares);
+    _p.setInt('totalShares', totalShares);
+    notifyListeners();
+  }
+
+  bool isClaimed(String id) => claimed.contains(id);
+
+  /// Today's date as yyyy-mm-dd.
+  String get todayKey => _day(DateTime.now());
+
+  /// Gives a challenge reward once.
+  void claim(String id, int reward) {
+    if (claimed.contains(id)) return;
+    claimed.add(id);
+    _p.setStringList('claimed', claimed.toList());
+    addCoins(reward);
+  }
+
+  /// Lesson of the day: +100 coins the first time it is finished today.
+  bool completeLessonOfDay(String itemId, String todaysItemId) {
+    final today = _day(DateTime.now());
+    if (itemId != todaysItemId || lessonOfDayDone == today) return false;
+    lessonOfDayDone = today;
+    _p.setString('lessonOfDayDone', today);
+    addCoins(100);
+    return true;
+  }
+
+  void setVisibleInLobby(bool v) {
+    visibleInLobby = v;
+    _p.setBool('visibleInLobby', v);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- rewards
+  static String _day(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// Counts today in the streak (once per day). A missed day uses a freeze
+  /// if there is one, otherwise the streak starts again at 1.
+  void touchStreak() {
+    final now = DateTime.now();
+    final today = _day(now);
+    if (streakLast == today) return;
+    final yesterday = _day(now.subtract(const Duration(days: 1)));
+    final dayBefore = _day(now.subtract(const Duration(days: 2)));
+    if (streakLast == yesterday) {
+      streakDays++;
+    } else if (streakLast == dayBefore && freezes > 0) {
+      freezes--;
+      _p.setInt('freezes', freezes);
+      streakDays++;
+    } else {
+      streakDays = 1;
+    }
+    streakLast = today;
+    _p.setInt('streakDays', streakDays);
+    _p.setString('streakLast', streakLast);
+    notifyListeners();
+  }
+
+  /// Onboarding welcome gift: 1,000 coins, 3 freezes and the leaf frame.
+  void claimWelcomeGift() {
+    coins += 1000;
+    freezes += 3;
+    frames.add('leaf');
+    frameGiftPending = true;
+    _p.setInt('coins', coins);
+    _p.setInt('freezes', freezes);
+    _p.setStringList('frames', frames.toList());
+    _p.setBool('frameGiftPending', true);
+    notifyListeners();
+  }
+
+  void setGoalDays(int d) {
+    goalDays = d;
+    _p.setInt('goalDays', d);
+    notifyListeners();
+  }
+
+  /// Wear a frame (null = no frame).
+  void setFrame(String? f) {
+    frame = f;
+    if (f == null) {
+      _p.remove('frame');
+    } else {
+      _p.setString('frame', f);
+    }
+    notifyListeners();
+  }
+
+  void markFrameGiftSeen() {
+    frameGiftPending = false;
+    _p.setBool('frameGiftPending', false);
+  }
+
+  /// Full path of the avatar photo, or null.
+  String? get avatarPhotoPath {
+    final f = avatarPhoto;
+    if (f == null || docsDir.isEmpty) return null;
+    return '$docsDir/$f';
+  }
+
+  void setAvatarPhoto(String? fileName) {
+    avatarPhoto = fileName;
+    if (fileName == null) {
+      _p.remove('avatarPhoto');
+    } else {
+      _p.setString('avatarPhoto', fileName);
+    }
     notifyListeners();
   }
 
@@ -215,6 +444,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Adds (or refreshes) a drawing buddy after a finished Draw Together.
   void addBuddy(String id, String name, int avatar) {
+    if (!buddyList.any((b) => b.id == id)) {
+      _rollDay();
+      todayFriendsAdded++;
+      _p.setInt('todayFriendsAdded', todayFriendsAdded);
+    }
     buddyList.removeWhere((b) => b.id == id);
     buddyList.insert(
         0,
@@ -235,6 +469,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   void setAvatar(int i) {
     avatarIndex = i;
+    avatarPhoto = null;
+    _p.remove('avatarPhoto');
     _p.setInt('avatar', i);
     notifyListeners();
   }

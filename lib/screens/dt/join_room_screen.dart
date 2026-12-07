@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../battle/battle_service.dart';
 import '../../core/app_state.dart';
 import '../../core/dt_catalog.dart';
 import '../../core/strings.dart';
@@ -63,7 +64,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen> {
     _joining = false;
     _text.clear();
     if (result == 'notFound') {
-      setState(() => _error = tr(context, 'roomNotFound'));
+      setState(() => _error = matchFailText(context, 'roomNotFound'));
       _focus.requestFocus();
     }
   }

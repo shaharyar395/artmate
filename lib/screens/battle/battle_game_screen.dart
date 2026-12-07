@@ -11,13 +11,16 @@ import '../../battle/battle_art.dart';
 import '../../battle/battle_data.dart';
 import '../../battle/battle_service.dart';
 import '../../core/app_state.dart';
+import '../../core/catalog.dart';
 import '../../core/sound.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
 import '../../core/trace_steps.dart';
+import '../../dt/dt_session.dart' show cleanChat;
 import '../../widgets/celebration.dart';
 import '../../widgets/common.dart';
 import '../../widgets/draw_kit.dart';
+import 'battle_chat.dart';
 import 'battle_result_screen.dart';
 
 /// Art Battle round, same flow as the reference app:
@@ -69,7 +72,14 @@ class _BattleGameScreenState extends State<BattleGameScreen>
   final Map<int, SeatState> _seats = {};
   final Map<int, BattleBot> _bots = {};
   StreamSubscription? _roomSub;
+  StreamSubscription? _chatSub;
   Timer? _tick;
+  Timer? _bubbleTimer;
+  final _chatLog = ValueNotifier<List<(int, String)>>([]);
+  final _othersStill = ValueNotifier<int>(0);
+  String? _bubble;
+  String? _bubbleName;
+  int _bubbleAvatar = 0;
   Timer? _autoOpen;
   bool _finished = false; // I finished all my steps
   bool _allDone = false; // everyone finished (or left)
@@ -100,7 +110,7 @@ class _BattleGameScreenState extends State<BattleGameScreen>
     super.initState();
     for (final p in widget.match.players) {
       _seats[p.seat] = SeatState();
-      if (p.bot && p.seat != _me) {
+      if (p.bot && p.seat != _me && !widget.match.online) {
         _bots[p.seat] = BattleBot(
             roomId: widget.match.roomId,
             seat: p.seat,
@@ -117,9 +127,17 @@ class _BattleGameScreenState extends State<BattleGameScreen>
           });
         });
         _checkAllDone();
+        _syncStill();
       });
       _svc.sendState(widget.match.roomId, _me, _myState());
+      _chatSub = _svc.watchChat(widget.match.roomId).listen((c) {
+        if (!mounted || c.$1 == _me) return;
+        final text = cleanChat(c.$2);
+        if (text.isEmpty) return;
+        _pushChat(c.$1, text, mine: false);
+      });
     }
+    _syncStill();
     _tick = Timer.periodic(const Duration(milliseconds: 300), (_) {
       if (!mounted) return;
       if (_bots.isNotEmpty) {
@@ -133,6 +151,7 @@ class _BattleGameScreenState extends State<BattleGameScreen>
         });
       }
       _checkAllDone();
+      _syncStill();
     });
     // Start on the whole picture, then zoom into the first step.
     Future.delayed(const Duration(milliseconds: 700), () {
@@ -142,7 +161,12 @@ class _BattleGameScreenState extends State<BattleGameScreen>
 
   @override
   void dispose() {
+    BattleService.instance.releaseOnline();
     _roomSub?.cancel();
+    _chatSub?.cancel();
+    _bubbleTimer?.cancel();
+    _chatLog.dispose();
+    _othersStill.dispose();
     _tick?.cancel();
     _autoOpen?.cancel();
     _progressTimer?.cancel();
@@ -151,6 +175,59 @@ class _BattleGameScreenState extends State<BattleGameScreen>
     _cam.dispose();
     _pulse.dispose();
     super.dispose();
+  }
+
+  void _syncStill() {
+    var n = 0;
+    for (final p in widget.match.players) {
+      if (p.seat == _me) continue;
+      final st = _seats[p.seat];
+      if (st == null || (!st.finished && !st.left)) n++;
+    }
+    if (_othersStill.value != n) _othersStill.value = n;
+  }
+
+  BattlePlayer? _player(int seat) {
+    for (final p in widget.match.players) {
+      if (p.seat == seat) return p;
+    }
+    return null;
+  }
+
+  void _pushChat(int seat, String text, {required bool mine}) {
+    _chatLog.value = [..._chatLog.value, (seat, text)];
+    final p = _player(seat);
+    final me = AppScope.read(context);
+    setState(() {
+      _bubble = text;
+      _bubbleName = mine ? tr(context, 'you') : (p?.name ?? '${seat + 1}');
+      _bubbleAvatar = mine ? me.avatarIndex : (p?.avatar ?? 0);
+    });
+    if (!mine) Sound.instance.play(Sfx.chat);
+    _bubbleTimer?.cancel();
+    _bubbleTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _bubble = null);
+    });
+  }
+
+  void _sendChat(String raw) {
+    final text = cleanChat(raw);
+    if (text.isEmpty || !widget.match.online) return;
+    _pushChat(_me, text, mine: true);
+    _svc.sendChat(widget.match.roomId, _me, text);
+  }
+
+  Future<void> _openChat() async {
+    if (!widget.match.online) return;
+    _syncStill();
+    await showBattleChat(
+      context: context,
+      mySeat: _me,
+      players: widget.match.players,
+      log: _chatLog,
+      othersStill: _othersStill,
+      onSend: _sendChat,
+    );
   }
 
   SeatState _myState() {
@@ -343,7 +420,9 @@ class _BattleGameScreenState extends State<BattleGameScreen>
         _finished = true;
         _myFinishedAt = _svc.now();
       });
+      _syncStill();
       AppScope.read(context).completeLesson();
+      if (widget.match.online) AppScope.read(context).noteFriendDraw();
     }
     if (widget.match.online) {
       _svc.sendState(widget.match.roomId, _me, _myState());
@@ -538,6 +617,12 @@ class _BattleGameScreenState extends State<BattleGameScreen>
                             icon: Icons.redo_rounded,
                             enabled: _redo.isNotEmpty && !_busy,
                             onTap: _redoAction),
+                        if (widget.match.online) ...[
+                          const SizedBox(width: 10),
+                          DrawCircleBtn(
+                              icon: Icons.chat_bubble_rounded,
+                              onTap: _openChat),
+                        ],
                         const Spacer(),
                         GestureDetector(
                           behavior: HitTestBehavior.opaque,
@@ -645,6 +730,20 @@ class _BattleGameScreenState extends State<BattleGameScreen>
                   ),
                 ],
               ),
+              if (_bubble != null)
+                Positioned(
+                  top: 92,
+                  left: 16,
+                  right: 70,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _BattleBubble(
+                      text: _bubble!,
+                      name: _bubbleName ?? '',
+                      avatar: _bubbleAvatar,
+                    ),
+                  ),
+                ),
               if (_toast != null)
                 Positioned(
                   left: 24,
@@ -810,6 +909,39 @@ class _SeatBar extends StatelessWidget {
             borderRadius: BorderRadius.circular(4),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _BattleBubble extends StatelessWidget {
+  const _BattleBubble(
+      {required this.text, required this.name, required this.avatar});
+  final String text;
+  final String name;
+  final int avatar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 6, 14, 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: const [
+          BoxShadow(color: Color(0x22000000), blurRadius: 8, offset: Offset(0, 2))
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Emoji(kAvatars[avatar % kAvatars.length], size: 22),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text('$name: $text',
+                style: nunito(14, weight: FontWeight.w700)),
+          ),
+        ],
       ),
     );
   }

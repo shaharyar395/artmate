@@ -41,6 +41,24 @@ class AppColors {
   static const rateGreenA = Color(0xFF7BF542);
   static const rateGreenB = Color(0xFF22CF0E);
   static const rateGreenDark = Color(0xFF159A0A);
+
+  // Main tabs (Home / Friends / Learn / Challenges)
+  static const chipBg = Color(0xFFE6F3FF);
+  static const navBg = Colors.white;
+  static const navIdle = Color(0xFF9AA7B5);
+  static const teal = Color(0xFF14B8A6);
+  static const tealSoft = Color(0xFFDDF8F3);
+  static const coral = Color(0xFFFF7A59);
+  static const coralSoft = Color(0xFFFFEDE6);
+  static const flame = Color(0xFFFF8A1F);
+  static const coin = Color(0xFFFFB400);
+  static const coinSoft = Color(0xFFFFF4D6);
+  static const ink = Color(0xFF1B2B4B);
+  static const card = Colors.white;
+  static const pageBg = Color(0xFFF3F8FF);
+  static const lobbySkyTop = Color(0xFF1F5FBF);
+  static const lobbySkyMid = Color(0xFF3FA2F6);
+  static const lobbySkyLow = Color(0xFFFFC98A);
 }
 
 /// Body font (Nunito — matches the rounded sans used across the app).

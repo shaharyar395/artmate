@@ -5,6 +5,7 @@ import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../ads/ads.dart';
 import '../../battle/battle_data.dart' show BStroke, SeatState;
 import '../../core/app_config.dart';
 import '../../core/app_state.dart';
@@ -49,7 +50,10 @@ class _DtResultScreenState extends State<DtResultScreen> {
   void initState() {
     super.initState();
     _s.partnerState.addListener(_onPartner);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onPartner());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onPartner();
+      Ads.showInterstitial();
+    });
   }
 
   @override
@@ -136,6 +140,7 @@ class _DtResultScreenState extends State<DtResultScreen> {
           text: tr(context, 'shareText', {'url': AppConfig.playStoreUrl}),
           sharePositionOrigin:
               box == null ? null : box.localToGlobal(Offset.zero) & box.size);
+      if (mounted) AppScope.read(context).noteShare();
     } catch (_) {
       if (mounted) _toast('saveFailed', ok: false);
     }

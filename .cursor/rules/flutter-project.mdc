@@ -1,0 +1,9 @@
+---
+description: Sketchmate is a Flutter (Dart) app for Android and iOS
+globs:
+alwaysApply: true
+---
+This repository is a **Flutter app written in Dart** (not React Native, not native Android/iOS only).
+Read `AGENTS.md` at the project root for the folder map, conventions and setup.
+Use `flutter pub get`, `flutter run`, `flutter analyze`. Keep imports relative inside `lib/`.
+Every UI string must use `tr(context, key)` and be added to all 8 languages in `lib/core/strings.dart`.

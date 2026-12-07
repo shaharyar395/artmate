@@ -33,26 +33,30 @@ class _BattleTemplateScreenState extends State<BattleTemplateScreen> {
   Future<void> _play(BattleTemplate t) async {
     if (_phase != _Phase.idle) return;
     final s = AppScope.read(context);
-    final svc = BattleService.instance;
     final token = ++_searchToken;
     setState(() => _phase = _Phase.searching);
 
-    MatchInfo? info = await svc.findMatch(
+    await ensureBattleOnline();
+    if (!mounted || token != _searchToken || _phase != _Phase.searching) return;
+    final info = await BattleService.instance.findMatch(
       size: widget.size,
       templateId: t.id,
       name: s.username,
       avatar: s.avatarIndex,
+      fillBots: false,
+      waitMs: BattleService.publicSearchMs,
     );
     if (!mounted || token != _searchToken || _phase != _Phase.searching) {
       return; // cancelled
     }
-    // Nobody could be matched online -> play with computer players.
-    info ??= BattleService.botMatch(
-        size: widget.size,
-        templateId: t.id,
-        name: s.username,
-        avatar: s.avatarIndex,
-        startAt: svc.now());
+    if (info == null || info.players.any((p) => p.bot)) {
+      await BattleService.instance.cancelSearch();
+      setState(() => _phase = _Phase.idle);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(matchFailText(context, 'noPlayerFound'))),
+      );
+      return;
+    }
 
     Sound.instance.play(Sfx.match);
     setState(() => _phase = _Phase.matched);
@@ -258,6 +262,13 @@ class _SearchingOverlayState extends State<_SearchingOverlay>
       child: SafeArea(
         child: Column(
           children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                child: BackCircle(onTap: widget.onCancel),
+              ),
+            ),
             const Spacer(flex: 3),
             SizedBox(
               width: 210,

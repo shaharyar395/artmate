@@ -22,8 +22,13 @@ import 'dt_start.dart';
 /// When the friend enters the code in Join Room they appear in the slot and
 /// the round starts for both of you.
 class DtLobbyScreen extends StatefulWidget {
-  const DtLobbyScreen({super.key, required this.template});
+  const DtLobbyScreen(
+      {super.key, required this.template, this.inviteUid, this.inviteName});
   final DtTemplate template;
+
+  /// Invite one person (from the Global Lobby or friends list) right away.
+  final String? inviteUid;
+  final String? inviteName;
 
   @override
   State<DtLobbyScreen> createState() => _DtLobbyScreenState();
@@ -47,18 +52,53 @@ class _DtLobbyScreenState extends State<DtLobbyScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _wait());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _wait();
+      _invite();
+    });
+  }
+
+  /// Sends the invite to [DtLobbyScreen.inviteUid] once the room is open.
+  Future<void> _invite() async {
+    final to = widget.inviteUid;
+    if (to == null || to.isEmpty) return;
+    await ensureBattleOnline();
+    if (!mounted || _leaving || !_svc.isOnline) return;
+    await Future.delayed(const Duration(milliseconds: 1200));
+    if (!mounted || _leaving) return;
+    final app = AppScope.read(context);
+    final ok = await _svc.sendFriendInvite(to,
+        code: _code,
+        templateId: _template.id,
+        name: app.username,
+        avatar: app.avatarIndex);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(milliseconds: 1800),
+        content: Text(ok
+            ? tr(context, 'inviteSent', {'name': widget.inviteName ?? ''})
+            : tr(context, 'inviteFailed'))));
   }
 
   @override
   void dispose() {
+    _leaving = true;
+    _token++;
+    _svc.cancelSearch();
     _pulse.dispose();
     super.dispose();
   }
 
   /// Waits in the private room for a friend (renews every 2 minutes).
   Future<void> _wait() async {
-    if (!_svc.isOnline) return; // offline: nobody can join
+    await ensureBattleOnline();
+    if (!mounted || _leaving) return;
+    if (!_svc.isOnline) {
+      await Future.delayed(const Duration(seconds: 2));
+      if (!mounted || _leaving) return;
+      _wait();
+      return;
+    }
     final app = AppScope.read(context);
     final token = ++_token;
     final info = await _svc.findMatch(

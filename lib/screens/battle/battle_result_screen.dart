@@ -6,6 +6,7 @@ import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../ads/ads.dart';
 import '../../battle/battle_data.dart';
 import '../../battle/battle_service.dart';
 import '../../core/app_config.dart';
@@ -49,6 +50,9 @@ class _BattleResultScreenState extends State<BattleResultScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Ads.showInterstitial();
+    });
     if (!_askedRating) {
       _askedRating = true;
       Future.delayed(const Duration(milliseconds: 2200), () {
@@ -124,6 +128,7 @@ class _BattleResultScreenState extends State<BattleResultScreen> {
         sharePositionOrigin:
             box == null ? null : box.localToGlobal(Offset.zero) & box.size,
       );
+      if (mounted) AppScope.read(context).noteShare();
     } catch (_) {
       if (mounted) _toast('saveFailed', ok: false);
     }

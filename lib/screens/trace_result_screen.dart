@@ -104,6 +104,7 @@ class _TraceResultScreenState extends State<TraceResultScreen> {
         sharePositionOrigin:
             box == null ? null : box.localToGlobal(Offset.zero) & box.size,
       );
+      if (mounted) AppScope.read(context).noteShare();
     } catch (_) {
       if (mounted) _toast('saveFailed', ok: false);
     }

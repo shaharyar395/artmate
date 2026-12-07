@@ -126,6 +126,7 @@ class _DtGameScreenState extends State<DtGameScreen>
 
   @override
   void dispose() {
+    BattleService.instance.releaseOnline();
     _cam.dispose();
     _bubbleTimer?.cancel();
     _progressTimer?.cancel();
@@ -148,31 +149,54 @@ class _DtGameScreenState extends State<DtGameScreen>
     if (widget.solo) {
       await Future.delayed(const Duration(milliseconds: 900));
     } else {
-      info = await svc.findMatch(
-        size: 2,
-        templateId: _template.id,
-        name: app.username,
-        avatar: app.avatarIndex,
-        queue: code != null
-            ? 'dt_code_$code'
-            : (widget.quick ? 'dt_quick' : 'dt_${_template.id}'),
-        joinOnly: _joining,
-        waitMs: code != null ? BattleService.privateRoomMs : null,
-        fillBots: code == null,
-      );
+      var tries = 0;
+      while (mounted && token == _token && info == null) {
+        await ensureBattleOnline();
+        info = await BattleService.instance.findMatch(
+          size: 2,
+          templateId: _template.id,
+          name: app.username,
+          avatar: app.avatarIndex,
+          queue: code != null ? 'dt_code_$code' : 'dt_public',
+          joinOnly: _joining,
+          waitMs: code != null
+              ? BattleService.privateRoomMs
+              : BattleService.publicSearchMs,
+          fillBots: false,
+        );
+        if (!mounted || token != _token) return;
+        // The host's room can take a moment to appear. Keep trying the code
+        // instead of saying "room not found" on the first empty read.
+        if (info == null && _joining && tries < 8) {
+          tries++;
+          await Future.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        if (info == null && _joining) {
+          Navigator.of(context).pop('notFound');
+          return;
+        }
+        if (info == null) {
+          Navigator.of(context).pop('noPlayer');
+          return;
+        }
+      }
     }
     if (!mounted || token != _token) return;
-    if (info == null && _joining) {
-      Navigator.of(context).pop('notFound');
+    if (widget.solo) {
+      await BattleService.instance.holdOnline('busy');
+      info = BattleService.botMatch(
+          size: 2,
+          templateId: _template.id,
+          name: app.username,
+          avatar: app.avatarIndex,
+          startAt: svc.now());
+    }
+    if (info == null) return;
+    if (!widget.solo && info.players.any((p) => p.bot)) {
+      if (mounted) Navigator.of(context).pop('noPlayer');
       return;
     }
-    // Nobody online for this picture: a computer buddy joins.
-    info ??= BattleService.botMatch(
-        size: 2,
-        templateId: _template.id,
-        name: app.username,
-        avatar: app.avatarIndex,
-        startAt: svc.now());
     await _begin(info);
   }
 
@@ -462,6 +486,7 @@ class _DtGameScreenState extends State<DtGameScreen>
   Future<void> _finish() async {
     final app = AppScope.read(context);
     app.completeLesson();
+    if (!_s.partner.bot) app.noteFriendDraw();
     app.addBuddy(
         _s.partner.bot ? 'bot_${_s.partner.name}' : _s.partner.id,
         _s.partner.name,

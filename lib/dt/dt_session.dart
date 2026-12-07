@@ -67,12 +67,13 @@ class DtSession {
   bool _started = false;
 
   BattleService get _svc => BattleService.instance;
-  bool get online => match.online && !partner.bot;
+  /// Live room with real people. A computer buddy is only for Draw alone.
+  bool get online => match.online;
 
   void start() {
     if (_started) return;
     _started = true;
-    if (online) {
+    if (match.online) {
       _roomSub = _svc.watchRoom(match.roomId).listen((m) {
         final st = m[partnerSeat];
         if (st != null) partnerState.value = st;

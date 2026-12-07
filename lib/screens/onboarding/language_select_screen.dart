@@ -3,8 +3,9 @@ import 'package:flutter/material.dart';
 import '../../core/app_state.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
+import '../../widgets/anim.dart';
 import '../../widgets/common.dart';
-import 'age_screen.dart';
+import 'intro_screen.dart';
 
 /// Onboarding step 0: "Choose your language".
 class LanguageSelectScreen extends StatefulWidget {
@@ -25,7 +26,7 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
       canContinue: true,
       onContinue: () {
         AppScope.read(context).setLang(_selected);
-        Navigator.of(context).push(fadeRoute(const AgeScreen()));
+        Navigator.of(context).push(fadeRoute(const IntroScreen()));
       },
       child: ListView.separated(
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
@@ -34,7 +35,9 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
         itemBuilder: (context, i) {
           final l = kLanguages[i];
           final sel = l.code == _selected;
-          return Pressable(
+          return StaggerIn(
+            index: i,
+            child: Pressable(
             onTap: () => setState(() => _selected = l.code),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -68,7 +71,7 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
                 ],
               ),
             ),
-          );
+          ));
         },
       ),
     );

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../ads/ads.dart';
 import '../core/app_config.dart';
 import '../core/app_state.dart';
 import '../core/sound.dart';
@@ -131,6 +132,20 @@ class SettingsScreen extends StatelessWidget {
                         style: nunito(12,
                             weight: FontWeight.w600,
                             color: const Color(0xFFA7B0B8))),
+                  ),
+                  // Why ads aren't showing (only when there is a problem).
+                  ValueListenableBuilder<String?>(
+                    valueListenable: Ads.lastError,
+                    builder: (_, err, __) => err == null
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                            child: Text(err,
+                                textAlign: TextAlign.center,
+                                style: nunito(11,
+                                    weight: FontWeight.w500,
+                                    color: const Color(0xFFB0B8BF))),
+                          ),
                   ),
                 ],
               ),

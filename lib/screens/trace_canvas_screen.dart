@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../battle/battle_data.dart' show BStroke;
 import '../core/app_state.dart';
+import '../core/daily.dart';
 import '../core/strings.dart';
 import '../core/trace_catalog.dart';
 import '../core/trace_steps.dart';
@@ -294,6 +295,8 @@ class _TraceCanvasScreenState extends State<TraceCanvasScreen>
     } catch (_) {}
     s.addToAlbum(widget.item.id, const [], imagePath: path);
     s.completeLesson();
+    // Lesson of the day: +100 coins the first time today.
+    s.completeLessonOfDay(widget.item.id, lessonOfTheDay().id);
 
     if (!mounted) return;
     Navigator.of(context).pop(TraceResult(

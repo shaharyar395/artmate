@@ -7,6 +7,7 @@ import '../core/catalog.dart';
 import '../core/levels.dart';
 import '../core/strings.dart';
 import '../core/theme.dart';
+import '../widgets/avatar.dart';
 import '../widgets/common.dart';
 import 'buddies_screen.dart';
 import 'levels_screen.dart';
@@ -91,9 +92,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     color: Colors.white,
                                     shape: BoxShape.circle),
                                 alignment: Alignment.center,
-                                child: Emoji(
-                                    kAvatars[s.avatarIndex % kAvatars.length],
-                                    size: 62),
+                                child: const MyAvatar(size: 100),
                               ),
                               Positioned(
                                 right: 2,
@@ -349,12 +348,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
               Text(tr(context, 'chooseAvatar'),
                   style: nunito(20, weight: FontWeight.w800)),
               const SizedBox(height: 16),
-              GridView.count(
+              // 24 avatars don't fit the sheet on small phones: scroll.
+              Flexible(
+                child: GridView.count(
                 crossAxisCount: 4,
                 shrinkWrap: true,
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
-                physics: const NeverScrollableScrollPhysics(),
                 children: List.generate(kAvatars.length, (i) {
                   final sel = i == s.avatarIndex;
                   return GestureDetector(
@@ -378,6 +378,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   );
                 }),
+                ),
               ),
             ],
           ),

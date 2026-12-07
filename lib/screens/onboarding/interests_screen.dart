@@ -4,8 +4,9 @@ import '../../core/app_state.dart';
 import '../../core/catalog.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
+import '../../widgets/anim.dart';
 import '../../widgets/common.dart';
-import '../lobby_screen.dart';
+import 'streak_gift_screen.dart';
 
 /// Onboarding step 3: "Tell us what interests you" (multi-select, min 1).
 class InterestsScreen extends StatefulWidget {
@@ -26,11 +27,9 @@ class _InterestsScreenState extends State<InterestsScreen> {
       subtitle: tr(context, 'interestsSub'),
       canContinue: _selected.isNotEmpty,
       onContinue: () {
-        final s = AppScope.read(context);
-        s.setInterests({..._selected});
-        s.completeOnboarding();
-        Navigator.of(context).pushAndRemoveUntil(
-            fadeRoute(const LobbyScreen()), (_) => false);
+        AppScope.read(context).setInterests({..._selected});
+        // Welcome streak + gift, then the Lobby (onboarding ends there).
+        Navigator.of(context).push(fadeRoute(const StreakGiftScreen()));
       },
       child: GridView.builder(
         padding: const EdgeInsets.fromLTRB(28, 6, 28, 12),
@@ -44,7 +43,9 @@ class _InterestsScreenState extends State<InterestsScreen> {
         itemBuilder: (context, i) {
           final it = kInterests[i];
           final sel = _selected.contains(it.id);
-          return Pressable(
+          return StaggerIn(
+            index: i,
+            child: Pressable(
             onTap: () => setState(() {
               sel ? _selected.remove(it.id) : _selected.add(it.id);
             }),
@@ -95,7 +96,7 @@ class _InterestsScreenState extends State<InterestsScreen> {
                 ],
               ),
             ),
-          );
+          ));
         },
       ),
     );

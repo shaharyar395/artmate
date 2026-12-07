@@ -6,3 +6,11 @@
 }
 -keep class androidx.work.impl.** { *; }
 -keep class androidx.work.WorkManagerInitializer { *; }
+
+# Firebase discovers Auth, Realtime Database, and Crashlytics by calling the
+# no-arg constructor of each ComponentRegistrar. R8 was deleting those
+# constructors, so Crashlytics never registered, Firebase.initializeApp threw,
+# and that phone never signed in (no user id, no match, no room).
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
