@@ -8,6 +8,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 
 import '../core/app_config.dart';
+import '../core/country_detect.dart';
 import '../core/strings.dart';
 import 'battle_data.dart';
 import 'bot_player.dart';
@@ -41,6 +42,15 @@ class MatchInfo {
   final bool online;
 }
 
+/// What an active room looks like when this phone checks it again.
+class RoomSnap {
+  const RoomSnap({required this.fate, this.match});
+
+  /// `active`, `opponent_left`, `closed`, or `unknown` (read failed).
+  final String fate;
+  final MatchInfo? match;
+}
+
 /// Somebody with the app open, shown in the Global Lobby.
 class OnlineUser {
   const OnlineUser({
@@ -48,11 +58,20 @@ class OnlineUser {
     required this.name,
     required this.avatar,
     required this.status,
+    this.country = '',
+    this.countryName = '',
+    this.x,
+    this.y,
   });
   final String uid;
   final String name;
   final int avatar;
   final String status; // idle, searching, busy, away
+  final String country;
+  final String countryName;
+  /// Where they stand in the Global Lobby, 0..1. Null until they move.
+  final double? x;
+  final double? y;
 }
 
 /// A message in the Global Lobby chat.
@@ -63,12 +82,14 @@ class LobbyMessage {
     required this.avatar,
     required this.text,
     required this.ts,
+    this.country = '',
   });
   final String uid;
   final String name;
   final int avatar;
   final String text;
   final int ts;
+  final String country;
 }
 
 /// Matchmaking + live sync. [BattleService.instance] is set in main():
@@ -112,6 +133,26 @@ abstract class BattleService {
   Future<void> sendState(String roomId, int seat, SeatState state);
   Future<void> leave(String roomId, int seat);
 
+  /// Marks this player connected in an active room and queues
+  /// `connected: false` for when the socket drops.
+  Future<void> markPlayerConnected(String roomId) async {}
+
+  /// Intentional exit from an active room.
+  Future<void> markOpponentLeft(String roomId) async {}
+
+  /// Firebase `.info/connected`. Empty offline.
+  Stream<bool> watchConnected() => const Stream.empty();
+
+  /// One read of `.info/connected`.
+  Future<bool> linkUp() async => false;
+
+  /// `active`, `opponent_left`, or `closed` for [roomId].
+  Stream<String> watchRoomEnd(String roomId) => const Stream.empty();
+
+  /// Reads room status without changing it. `unknown` if the read fails.
+  Future<RoomSnap> readRoom(String roomId) async =>
+      const RoomSnap(fate: 'unknown');
+
   /// Quick chat messages in a room: (seat, text).
   Future<void> sendChat(String roomId, int seat, String text) async {}
   Stream<(int, String)> watchChat(String roomId) => const Stream.empty();
@@ -142,6 +183,9 @@ abstract class BattleService {
   /// Show or hide this phone in the Global Lobby.
   Future<void> setLobbyVisible(bool visible) async {}
 
+  /// Walk to a spot in the Global Lobby. [x] and [y] are 0..1.
+  Future<void> moveInLobby(double x, double y) async {}
+
   /// People with the app open right now (not hidden), newest first.
   Stream<List<OnlineUser>> watchOnline() => Stream.value(const []);
 
@@ -165,6 +209,12 @@ abstract class BattleService {
 
   /// A request for new pictures from the Request Lesson page.
   Future<void> sendContentRequest(String style, String note) async {}
+
+  /// One-off events inside a room (gifts, friend requests), live for both
+  /// players. Each event is a small map with at least 'type' and 'seat'.
+  Future<void> sendRoomEvent(String roomId, Map<String, dynamic> event) async {}
+  Stream<Map<String, dynamic>> watchRoomEvents(String roomId) =>
+      const Stream.empty();
 
   /// Room with only bots (used offline, or if online matching fails).
   static MatchInfo botMatch({
@@ -301,7 +351,9 @@ class OfflineBattleService extends BattleService {
 // rooms/<id>/live/s<seat>/state = {step, fin, acc, finAt, left}
 //
 class FirebaseBattleService extends BattleService {
-  FirebaseBattleService(this._db);
+  FirebaseBattleService(this._db) {
+    _loadCountry();
+  }
 
   final FirebaseDatabase _db;
   int _offset = 0;
@@ -322,11 +374,45 @@ class FirebaseBattleService extends BattleService {
   bool _isHost = false;
   bool _held = false;
   String _status = 'idle';
+  double? _lx;
+  double? _ly;
+  String _country = '';
+  String _countryName = '';
+  Future<void>? _countryOnce;
   String _presenceName = '';
   int _presenceAvatar = 0;
   bool _disconnectArmed = false;
   bool _hidden = false;
   Timer? _inviteTimer;
+
+  /// Prints the exact Firebase error (permission, auth, network) for a
+  /// Realtime Database read or write. Shows in the Xcode and Android Studio
+  /// consoles as `[Firebase]`.
+  void _logDb(String op, String path, Object error, [StackTrace? stack]) {
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? _uid;
+    debugPrint(
+      '[Firebase] $op failed\n'
+      '  path: $path\n'
+      '  uid: ${uid ?? '(not signed in)'}\n'
+      '  error: $error',
+    );
+    if (stack != null) debugPrint('$stack');
+  }
+
+  Future<T> _logged<T>(String op, String path, Future<T> future) async {
+    try {
+      return await future;
+    } catch (e, st) {
+      _logDb(op, path, e, st);
+      rethrow;
+    }
+  }
+
+  Stream<T> _observe<T>(String path, Stream<T> stream) {
+    return stream.handleError((Object e, StackTrace st) {
+      _logDb('observe', path, e, st);
+    });
+  }
 
   static Future<FirebaseBattleService> create() async {
     final auth = FirebaseAuth.instance;
@@ -340,13 +426,17 @@ class FirebaseBattleService extends BattleService {
     final s = FirebaseBattleService(db);
     s._uid = auth.currentUser?.uid;
     try {
-      final ev = await s._db
-          .ref('.info/serverTimeOffset')
-          .onValue
-          .first
+      final ev = await s
+          ._logged(
+            'observe',
+            '.info/serverTimeOffset',
+            s._db.ref('.info/serverTimeOffset').onValue.first,
+          )
           .timeout(const Duration(seconds: 4));
       s._offset = (ev.snapshot.value as num?)?.toInt() ?? 0;
-    } catch (_) {}
+    } catch (e, st) {
+      s._logDb('observe', '.info/serverTimeOffset', e, st);
+    }
     return s;
   }
 
@@ -398,6 +488,7 @@ class FirebaseBattleService extends BattleService {
     _roomId = null;
     _isHost = false;
     const writeTimeout = Duration(seconds: 15);
+    var logPath = 'matchmaking';
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid ??
           (await FirebaseAuth.instance.signInAnonymously()).user!.uid;
@@ -405,6 +496,7 @@ class FirebaseBattleService extends BattleService {
       if (c.isCompleted) return c.future;
       final qName = queue ?? 'p$size';
       final mm = _db.ref('matchmaking/$qName');
+      logPath = 'matchmaking/$qName';
       _queue = qName;
       _queueTemplate = templateId;
       if (!joinOnly) {
@@ -413,7 +505,7 @@ class FirebaseBattleService extends BattleService {
       final newRoomId = _db.ref('rooms').push().key!;
 
       var joined = false;
-      final res = await mm.runTransaction((cur) {
+      final res = await _logged('runTransaction', logPath, mm.runTransaction((cur) {
         joined = false;
         final t = now();
         if (cur is Map) {
@@ -428,7 +520,7 @@ class FirebaseBattleService extends BattleService {
         // A code join must never write the slot. success(null) deletes it.
         if (joinOnly) return Transaction.abort();
         return Transaction.success({'roomId': newRoomId, 'count': 1, 'ts': t});
-      }).timeout(writeTimeout);
+      })).timeout(writeTimeout);
 
       String? roomId;
       int? seat;
@@ -442,7 +534,8 @@ class FirebaseBattleService extends BattleService {
       // The transaction often sees an empty cache and does not commit. Read
       // the server once, then join that room or write a new one with set().
       if (roomId == null) {
-        final snap = await mm.get().timeout(writeTimeout);
+        final snap =
+            await _logged('get', logPath, mm.get()).timeout(writeTimeout);
         final cur = snap.value;
         final t = now();
         var open = false;
@@ -455,16 +548,26 @@ class FirebaseBattleService extends BattleService {
         if (open) {
           roomId = '${(cur as Map)['roomId']}';
           seat = count;
-          await mm.update({'count': count + 1, 'ts': (cur)['ts']})
+          await _logged(
+                  'update', logPath, mm.update({'count': count + 1, 'ts': (cur)['ts']}))
               .timeout(writeTimeout);
         } else if (!joinOnly) {
           roomId = newRoomId;
           seat = 0;
-          await _db.ref('rooms/$newRoomId').set({
-            'meta': {'status': 'open', 'tpl': templateId, 'size': size},
-          }).timeout(writeTimeout);
-          await mm.set({'roomId': newRoomId, 'count': 1, 'ts': t})
-              .timeout(writeTimeout);
+          logPath = 'rooms/$newRoomId';
+          await _logged(
+            'set',
+            logPath,
+            _db.ref('rooms/$newRoomId').set({
+              'meta': {'status': 'open', 'tpl': templateId, 'size': size},
+            }),
+          ).timeout(writeTimeout);
+          logPath = 'matchmaking/$qName';
+          await _logged(
+            'set',
+            logPath,
+            mm.set({'roomId': newRoomId, 'count': 1, 'ts': t}),
+          ).timeout(writeTimeout);
         }
       }
       if (roomId == null || seat == null || seat < 0) {
@@ -479,7 +582,8 @@ class FirebaseBattleService extends BattleService {
       // Cancelled while we were joining: undo and stop.
       Future<MatchInfo?> bail() async {
         try {
-          await meRef.remove().timeout(writeTimeout);
+          await _logged('remove', 'rooms/$roomId/players/$uid', meRef.remove())
+              .timeout(writeTimeout);
           if (seat == 0) await _closeOpenRoom(mm, roomId!);
         } catch (_) {}
         return c.future;
@@ -489,14 +593,20 @@ class FirebaseBattleService extends BattleService {
       _roomId = roomId;
       _isHost = seat == 0;
 
-      await meRef.set({
-        'id': uid,
-        'seat': seat,
-        'name': name,
-        'avatar': avatar,
-        'tpl': templateId,
-      }).timeout(writeTimeout);
-      await meRef.onDisconnect().remove().timeout(writeTimeout);
+      logPath = 'rooms/$roomId/players/$uid';
+      await _logged(
+        'set',
+        logPath,
+        meRef.set({
+          'id': uid,
+          'seat': seat,
+          'name': name,
+          'avatar': avatar,
+          'tpl': templateId,
+        }),
+      ).timeout(writeTimeout);
+      await _logged('onDisconnect', logPath, meRef.onDisconnect().remove())
+          .timeout(writeTimeout);
       if (c.isCompleted) return bail();
 
       if (_isHost) {
@@ -506,9 +616,9 @@ class FirebaseBattleService extends BattleService {
       } else {
         _guestWait(c, room, uid, timeoutMs: waitMs);
       }
-    } catch (e) {
+    } catch (e, st) {
       BattleService.lastError = '$e';
-      debugPrint('[Match] $e');
+      _logDb('match', logPath, e, st);
       if (!c.isCompleted) c.complete(null);
     }
     return c.future;
@@ -516,31 +626,43 @@ class FirebaseBattleService extends BattleService {
 
   Future<void> _closeOpenRoom(DatabaseReference mm, String roomId) async {
     try {
-      await mm.runTransaction((cur) {
-        // Empty local cache: no-op write so the server re-runs with real data.
-        if (cur == null) return Transaction.success(null);
-        if (cur is Map && cur['roomId'] == roomId) {
-          return Transaction.success(null);
-        }
-        return Transaction.abort();
-      }).timeout(const Duration(seconds: 6));
-    } catch (_) {}
+      await _logged(
+        'runTransaction',
+        mm.path,
+        mm.runTransaction((cur) {
+          // Empty local cache: no-op write so the server re-runs with real data.
+          if (cur == null) return Transaction.success(null);
+          if (cur is Map && cur['roomId'] == roomId) {
+            return Transaction.success(null);
+          }
+          return Transaction.abort();
+        }),
+      ).timeout(const Duration(seconds: 6));
+    } catch (e, st) {
+      _logDb('runTransaction', mm.path, e, st);
+    }
   }
 
   /// Keeps a public room joinable while it waits for real players.
   Future<void> _touchOpenRoom(DatabaseReference mm, String roomId) async {
     try {
-      await mm.runTransaction((cur) {
-        if (cur is Map && cur['roomId'] == roomId) {
-          return Transaction.success({
-            'roomId': roomId,
-            'count': cur['count'],
-            'ts': now(),
-          });
-        }
-        return Transaction.abort();
-      }).timeout(const Duration(seconds: 6));
-    } catch (_) {}
+      await _logged(
+        'runTransaction',
+        mm.path,
+        mm.runTransaction((cur) {
+          if (cur is Map && cur['roomId'] == roomId) {
+            return Transaction.success({
+              'roomId': roomId,
+              'count': cur['count'],
+              'ts': now(),
+            });
+          }
+          return Transaction.abort();
+        }),
+      ).timeout(const Duration(seconds: 6));
+    } catch (e, st) {
+      _logDb('runTransaction', mm.path, e, st);
+    }
   }
 
   void _hostWait(Completer<MatchInfo?> c, DatabaseReference room,
@@ -584,13 +706,17 @@ class FirebaseBattleService extends BattleService {
         ];
         if (list.any((p) => p.bot) && !fillBots) return;
         final startAt = now() + 1500;
-        await room.child('meta').set({
-          'status': 'started',
-          'tpl': templateId,
-          'size': size,
-          'startAt': startAt,
-          'players': {for (final p in list) 's${p.seat}': p.toMap()},
-        }).timeout(const Duration(seconds: 6));
+        await _logged(
+          'set',
+          'rooms/${room.key}/meta',
+          room.child('meta').set({
+            'status': 'started',
+            'tpl': templateId,
+            'size': size,
+            'startAt': startAt,
+            'players': {for (final p in list) 's${p.seat}': p.toMap()},
+          }),
+        ).timeout(const Duration(seconds: 6));
         if (!identical(_pending, c)) return;
         _finish(MatchInfo(
           roomId: room.key!,
@@ -601,13 +727,15 @@ class FirebaseBattleService extends BattleService {
           startAt: startAt,
           online: true,
         ));
-      } catch (_) {
+      } catch (e, st) {
+        _logDb('set', 'rooms/${room.key}/meta', e, st);
         if (identical(_pending, c)) _finish(null);
       }
     }
 
     Map latest = {};
-    _subs.add(room.child('players').onValue.listen((ev) {
+    _subs.add(_observe('rooms/${room.key}/players', room.child('players').onValue)
+        .listen((ev) {
       if (!identical(_pending, c)) return;
       final v = ev.snapshot.value;
       latest = v is Map ? v : {};
@@ -637,8 +765,12 @@ class FirebaseBattleService extends BattleService {
         // Private room and the friend never came: close it.
         if (!identical(_pending, c)) return;
         _finish(null);
-        room.child('meta').set({'status': 'cancelled'});
-        room.child('players/$uid').remove();
+        _logged('set', 'rooms/${room.key}/meta',
+                room.child('meta').set({'status': 'cancelled'}))
+            .catchError((Object _) {});
+        _logged('remove', 'rooms/${room.key}/players/$uid',
+                room.child('players/$uid').remove())
+            .catchError((Object _) {});
         _closeOpenRoom(mm, room.key!);
         return;
       }
@@ -655,7 +787,8 @@ class FirebaseBattleService extends BattleService {
   void _guestWait(Completer<MatchInfo?> c, DatabaseReference room, String uid,
       {int? timeoutMs}) {
     var sawHost = false;
-    _subs.add(room.child('players').onValue.listen((ev) {
+    _subs.add(_observe('rooms/${room.key}/players', room.child('players').onValue)
+        .listen((ev) {
       if (!identical(_pending, c)) return;
       final v = ev.snapshot.value;
       final map = v is Map ? v : const {};
@@ -666,11 +799,14 @@ class FirebaseBattleService extends BattleService {
       if (hasHost) {
         sawHost = true;
       } else if (sawHost) {
-        room.child('players/$uid').remove();
+        _logged('remove', 'rooms/${room.key}/players/$uid',
+                room.child('players/$uid').remove())
+            .catchError((Object _) {});
         _finish(null);
       }
     }));
-    _subs.add(room.child('meta').onValue.listen((ev) {
+    _subs.add(_observe('rooms/${room.key}/meta', room.child('meta').onValue)
+        .listen((ev) {
       if (!identical(_pending, c)) return;
       final v = ev.snapshot.value;
       if (v is! Map) return;
@@ -705,7 +841,9 @@ class FirebaseBattleService extends BattleService {
     if (timeoutMs != null) {
       _timer = Timer(Duration(milliseconds: timeoutMs), () {
         if (!identical(_pending, c)) return;
-        room.child('players/$uid').remove();
+        _logged('remove', 'rooms/${room.key}/players/$uid',
+                room.child('players/$uid').remove())
+            .catchError((Object _) {});
         _finish(null);
       });
     }
@@ -719,15 +857,19 @@ class FirebaseBattleService extends BattleService {
     _finish(null);
     if (roomId == null || uid == null) return;
     try {
-      await _db.ref('rooms/$roomId/players/$uid').remove();
+      await _logged('remove', 'rooms/$roomId/players/$uid',
+          _db.ref('rooms/$roomId/players/$uid').remove());
       if (wasHost) {
         // Close the open room. Waiting guests leave and search again.
-        await _db.ref('rooms/$roomId/meta').set({'status': 'cancelled'});
+        await _logged('set', 'rooms/$roomId/meta',
+            _db.ref('rooms/$roomId/meta').set({'status': 'cancelled'}));
         for (final q in ['p2', 'p4', if (_queue != null) _queue!]) {
           await _closeOpenRoom(_db.ref('matchmaking/$q'), roomId);
         }
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logDb('cancel', 'rooms/$roomId', e, st);
+    }
     releaseOnline();
   }
 
@@ -739,7 +881,8 @@ class FirebaseBattleService extends BattleService {
     if (queue == null || roomId == null || uid == null) return;
     if (queue.startsWith('dt_code_')) return;
     try {
-      final snap = await _db.ref('matchmaking/online').get();
+      final snap = await _logged(
+          'get', 'matchmaking/online', _db.ref('matchmaking/online').get());
       final raw = snap.value;
       if (raw is! Map) return;
       final freshAfter = now() - 40000;
@@ -762,38 +905,66 @@ class FirebaseBattleService extends BattleService {
       var sent = 0;
       for (final id in ids) {
         if (sent >= size - 1) break;
-        await _db.ref('matchmaking/online/$id/invite').set({
+        await _logged(
+            'set',
+            'matchmaking/online/$id/invite',
+            _db.ref('matchmaking/online/$id/invite').set({
           'queue': queue,
           'mode': mode,
           'size': size,
           'tpl': _queueTemplate ?? '',
           'roomId': roomId,
           'ts': now(),
-        });
+        }));
         sent++;
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logDb('set', 'matchmaking/online', e, st);
+    }
   }
 
   String? _queueTemplate;
+
+  void _loadCountry() {
+    _countryOnce ??= () async {
+      final hit = await detectPlayerCountry();
+      if (hit == null) return;
+      final changed = hit.code != _country || hit.name != _countryName;
+      _country = hit.code;
+      _countryName = hit.name;
+      if (changed && _uid != null) await _writePresence();
+    }();
+  }
 
   Future<void> _writePresence() async {
     final uid = _uid;
     if (uid == null) return;
     try {
       final ref = _db.ref('matchmaking/online/$uid');
-      await ref.update({
-        'name': _presenceName,
-        'avatar': _presenceAvatar,
-        'status': _status,
-        'hidden': _hidden,
-        'ts': now(),
-      });
+      await _logged(
+        'update',
+        'matchmaking/online/$uid',
+        ref.update({
+          'name': _presenceName,
+          'avatar': _presenceAvatar,
+          'status': _status,
+          'hidden': _hidden,
+          if (_country.length == 2) 'country': _country,
+          if (_country.length == 2) 'countryCode': _country,
+          if (_countryName.isNotEmpty) 'countryName': _countryName,
+          if (_lx != null) 'x': _lx,
+          if (_ly != null) 'y': _ly,
+          'ts': now(),
+        }),
+      );
       if (!_disconnectArmed) {
         _disconnectArmed = true;
-        await ref.onDisconnect().remove();
+        await _logged('onDisconnect', 'matchmaking/online/$uid',
+            ref.onDisconnect().remove());
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logDb('update', 'matchmaking/online/$uid', e, st);
+    }
   }
 
   @override
@@ -826,7 +997,8 @@ class FirebaseBattleService extends BattleService {
   Stream<Map<String, dynamic>?> watchInvite() {
     final uid = _uid;
     if (uid == null) return const Stream.empty();
-    final stream = _db.ref('matchmaking/online/$uid/invite').onValue.map((ev) {
+    final path = 'matchmaking/online/$uid/invite';
+    final stream = _observe(path, _db.ref(path).onValue).map((ev) {
       final v = ev.snapshot.value;
       if (v is! Map) return null;
       return <String, dynamic>{
@@ -841,8 +1013,11 @@ class FirebaseBattleService extends BattleService {
     final uid = _uid;
     if (uid == null) return;
     try {
-      await _db.ref('matchmaking/online/$uid/invite').remove();
-    } catch (_) {}
+      await _logged('remove', 'matchmaking/online/$uid/invite',
+          _db.ref('matchmaking/online/$uid/invite').remove());
+    } catch (e, st) {
+      _logDb('remove', 'matchmaking/online/$uid/invite', e, st);
+    }
   }
 
   // ------------------------------------------------------------ social
@@ -856,8 +1031,16 @@ class FirebaseBattleService extends BattleService {
   }
 
   @override
+  Future<void> moveInLobby(double x, double y) async {
+    _lx = x.clamp(0.0, 1.0);
+    _ly = y.clamp(0.0, 1.0);
+    await _writePresence();
+  }
+
+  @override
   Stream<List<OnlineUser>> watchOnline() {
-    return _db.ref('matchmaking/online').onValue.map((ev) {
+    return _observe('matchmaking/online', _db.ref('matchmaking/online').onValue)
+        .map((ev) {
       final raw = ev.snapshot.value;
       final out = <(int, OnlineUser)>[];
       if (raw is Map) {
@@ -867,6 +1050,7 @@ class FirebaseBattleService extends BattleService {
           final ts = (v['ts'] as num?)?.toInt() ?? 0;
           if (ts < freshAfter || v['hidden'] == true) return;
           final name = '${v['name'] ?? ''}'.trim();
+          final code = '${v['countryCode'] ?? v['country'] ?? ''}'.toUpperCase();
           out.add((
             ts,
             OnlineUser(
@@ -874,6 +1058,10 @@ class FirebaseBattleService extends BattleService {
               name: name.isEmpty ? 'Artist' : name,
               avatar: (v['avatar'] as num?)?.toInt() ?? 0,
               status: '${v['status'] ?? 'idle'}',
+              country: code.length == 2 ? code : '',
+              countryName: '${v['countryName'] ?? ''}',
+              x: (v['x'] as num?)?.toDouble(),
+              y: (v['y'] as num?)?.toDouble(),
             )
           ));
         });
@@ -888,24 +1076,30 @@ class FirebaseBattleService extends BattleService {
     final uid = _uid;
     if (uid == null) return;
     try {
-      await _db.ref('rooms/global_lobby/chat').push().set({
-        'uid': uid,
-        'name': name,
-        'avatar': avatar,
-        'text': text,
-        'ts': now(),
-      });
-    } catch (_) {}
+      await _logged(
+        'set',
+        'rooms/global_lobby/chat',
+        _db.ref('rooms/global_lobby/chat').push().set({
+          'uid': uid,
+          'name': name,
+          'avatar': avatar,
+          'country': _country,
+          if (_country.length == 2) 'countryCode': _country,
+          'text': text,
+          'ts': now(),
+        }),
+      );
+    } catch (e, st) {
+      _logDb('set', 'rooms/global_lobby/chat', e, st);
+    }
   }
 
   @override
   Stream<List<LobbyMessage>> watchGlobalChat() {
-    return _db
-        .ref('rooms/global_lobby/chat')
-        .orderByKey()
-        .limitToLast(40)
-        .onValue
-        .map((ev) {
+    return _observe(
+      'rooms/global_lobby/chat',
+      _db.ref('rooms/global_lobby/chat').orderByKey().limitToLast(40).onValue,
+    ).map((ev) {
       final raw = ev.snapshot.value;
       final out = <LobbyMessage>[];
       if (raw is Map) {
@@ -916,6 +1110,7 @@ class FirebaseBattleService extends BattleService {
             name: '${v['name'] ?? ''}',
             avatar: (v['avatar'] as num?)?.toInt() ?? 0,
             text: '${v['text'] ?? ''}',
+            country: '${v['countryCode'] ?? v['country'] ?? ''}'.toUpperCase(),
             ts: (v['ts'] as num?)?.toInt() ?? 0,
           ));
         }
@@ -930,28 +1125,34 @@ class FirebaseBattleService extends BattleService {
     final uid = _uid;
     if (uid == null || code.isEmpty) return;
     try {
-      await _db.ref('matchmaking/codes/$code').set({
-        'uid': uid,
-        'name': name,
-        'avatar': avatar,
-        'ts': now(),
-      });
-    } catch (_) {}
+      await _logged(
+        'set',
+        'matchmaking/codes/$code',
+        _db.ref('matchmaking/codes/$code').set({
+          'uid': uid,
+          'name': name,
+          'avatar': avatar,
+          'ts': now(),
+        }),
+      );
+    } catch (e, st) {
+      _logDb('set', 'matchmaking/codes/$code', e, st);
+    }
   }
 
   @override
   Future<(String, String, int)?> lookupFriendCode(String code) async {
     try {
-      final snap = await _db
-          .ref('matchmaking/codes/${code.toUpperCase()}')
-          .get()
+      final path = 'matchmaking/codes/${code.toUpperCase()}';
+      final snap = await _logged('get', path, _db.ref(path).get())
           .timeout(const Duration(seconds: 6));
       final v = snap.value;
       if (v is! Map) return null;
       final uid = '${v['uid'] ?? ''}';
       if (uid.isEmpty) return null;
       return (uid, '${v['name'] ?? ''}', (v['avatar'] as num?)?.toInt() ?? 0);
-    } catch (_) {
+    } catch (e, st) {
+      _logDb('get', 'matchmaking/codes/${code.toUpperCase()}', e, st);
       return null;
     }
   }
@@ -964,7 +1165,10 @@ class FirebaseBattleService extends BattleService {
       required int avatar}) async {
     if (toUid.isEmpty || toUid == _uid) return false;
     try {
-      await _db.ref('matchmaking/online/$toUid/invite').set({
+      await _logged(
+          'set',
+          'matchmaking/online/$toUid/invite',
+          _db.ref('matchmaking/online/$toUid/invite').set({
         'type': 'friend',
         'queue': 'dt_code_$code',
         'code': code,
@@ -974,9 +1178,10 @@ class FirebaseBattleService extends BattleService {
         'from': name,
         'fromAvatar': avatar,
         'ts': now(),
-      });
+      }));
       return true;
-    } catch (_) {
+    } catch (e, st) {
+      _logDb('set', 'matchmaking/online/$toUid/invite', e, st);
       return false;
     }
   }
@@ -984,30 +1189,71 @@ class FirebaseBattleService extends BattleService {
   @override
   Future<void> sendContentRequest(String style, String note) async {
     try {
-      await _db.ref('rooms/_requests/chat').push().set({
-        'uid': _uid ?? '',
-        'style': style,
-        'note': note,
-        'ts': now(),
-      });
-    } catch (_) {}
+      await _logged(
+        'set',
+        'rooms/_requests/chat',
+        _db.ref('rooms/_requests/chat').push().set({
+          'uid': _uid ?? '',
+          'style': style,
+          'note': note,
+          'ts': now(),
+        }),
+      );
+    } catch (e, st) {
+      _logDb('set', 'rooms/_requests/chat', e, st);
+    }
+  }
+
+  // ------------------------------------------------------------ room events
+  @override
+  Future<void> sendRoomEvent(String roomId, Map<String, dynamic> event) async {
+    try {
+      await _logged(
+        'set',
+        'rooms/$roomId/events',
+        _db.ref('rooms/$roomId/events').push().set({...event, 'ts': now()}),
+      );
+    } catch (e, st) {
+      _logDb('set', 'rooms/$roomId/events', e, st);
+    }
+  }
+
+  @override
+  Stream<Map<String, dynamic>> watchRoomEvents(String roomId) {
+    final start = now();
+    return _observe('rooms/$roomId/events', _db.ref('rooms/$roomId/events').onChildAdded)
+        .where((ev) {
+      final v = ev.snapshot.value;
+      return v is Map && ((v['ts'] as num?)?.toInt() ?? 0) >= start - 2000;
+    }).map((ev) {
+      final v = ev.snapshot.value as Map;
+      return <String, dynamic>{for (final e in v.entries) '${e.key}': e.value};
+    });
   }
 
   // ------------------------------------------------------------ chat
   @override
   Future<void> sendChat(String roomId, int seat, String text) async {
     try {
-      await _db
-          .ref('rooms/$roomId/chat')
-          .push()
-          .set({'seat': seat, 'text': text, 'ts': now()});
-    } catch (_) {}
+      await _logged(
+        'set',
+        'rooms/$roomId/chat',
+        _db.ref('rooms/$roomId/chat').push().set({
+          'seat': seat,
+          'text': text,
+          'ts': now(),
+        }),
+      );
+    } catch (e, st) {
+      _logDb('set', 'rooms/$roomId/chat', e, st);
+    }
   }
 
   @override
   Stream<(int, String)> watchChat(String roomId) {
     final start = now();
-    return _db.ref('rooms/$roomId/chat').onChildAdded.where((ev) {
+    return _observe('rooms/$roomId/chat', _db.ref('rooms/$roomId/chat').onChildAdded)
+        .where((ev) {
       final v = ev.snapshot.value;
       return v is Map && ((v['ts'] as num?)?.toInt() ?? 0) >= start - 2000;
     }).map((ev) {
@@ -1019,7 +1265,8 @@ class FirebaseBattleService extends BattleService {
   // ------------------------------------------------------------ live sync
   @override
   Stream<Map<int, SeatState>> watchRoom(String roomId) {
-    return _db.ref('rooms/$roomId/live').onValue.map((ev) {
+    return _observe('rooms/$roomId/live', _db.ref('rooms/$roomId/live').onValue)
+        .map((ev) {
       final out = <int, SeatState>{};
       final v = ev.snapshot.value;
       if (v is! Map) return out;
@@ -1056,23 +1303,30 @@ class FirebaseBattleService extends BattleService {
   @override
   Future<void> sendStroke(String roomId, int seat, BStroke stroke) async {
     try {
-      await _db
-          .ref('rooms/$roomId/live/s$seat/strokes')
-          .push()
-          .set(stroke.encode());
-    } catch (_) {}
+      await _logged(
+        'set',
+        'rooms/$roomId/live/s$seat/strokes',
+        _db.ref('rooms/$roomId/live/s$seat/strokes').push().set(stroke.encode()),
+      );
+    } catch (e, st) {
+      _logDb('set', 'rooms/$roomId/live/s$seat/strokes', e, st);
+    }
   }
 
   @override
   Future<void> removeLastStroke(String roomId, int seat) async {
     try {
       final ref = _db.ref('rooms/$roomId/live/s$seat/strokes');
-      final snap = await ref.orderByKey().limitToLast(1).get();
+      final snap = await _logged(
+          'get', ref.path, ref.orderByKey().limitToLast(1).get());
       final v = snap.value;
       if (v is Map && v.isNotEmpty) {
-        await ref.child('${v.keys.first}').remove();
+        await _logged('remove', '${ref.path}/${v.keys.first}',
+            ref.child('${v.keys.first}').remove());
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logDb('get', 'rooms/$roomId/live/s$seat/strokes', e, st);
+    }
   }
 
   @override
@@ -1080,30 +1334,43 @@ class FirebaseBattleService extends BattleService {
       String roomId, int seat, List<BStroke> strokes) async {
     try {
       // Keys like "!00003" sort before later push() ids, keeping order.
-      await _db.ref('rooms/$roomId/live/s$seat/strokes').set({
-        for (var i = 0; i < strokes.length; i++)
-          '!${i.toString().padLeft(5, '0')}': strokes[i].encode(),
-      });
-    } catch (_) {}
+      await _logged(
+        'set',
+        'rooms/$roomId/live/s$seat/strokes',
+        _db.ref('rooms/$roomId/live/s$seat/strokes').set({
+          for (var i = 0; i < strokes.length; i++)
+            '!${i.toString().padLeft(5, '0')}': strokes[i].encode(),
+        }),
+      );
+    } catch (e, st) {
+      _logDb('set', 'rooms/$roomId/live/s$seat/strokes', e, st);
+    }
   }
 
   @override
   Future<void> sendState(String roomId, int seat, SeatState state) async {
     try {
       final ref = _db.ref('rooms/$roomId/live/s$seat/state');
-      await ref.set({
-        'step': state.step,
-        'prog': double.parse(state.progress.toStringAsFixed(3)),
-        'fin': state.finished,
-        'acc': state.accuracy,
-        'finAt': state.finishedAt,
-        'left': state.left,
-      });
+      await _logged(
+        'set',
+        'rooms/$roomId/live/s$seat/state',
+        ref.set({
+          'step': state.step,
+          'prog': double.parse(state.progress.toStringAsFixed(3)),
+          'fin': state.finished,
+          'acc': state.accuracy,
+          'finAt': state.finishedAt,
+          'left': state.left,
+        }),
+      );
       // Register the "left" marker once per room/seat (state is sent often).
       if (_disconnectSet.add('$roomId/$seat')) {
-        await ref.onDisconnect().update({'left': true});
+        await _logged('onDisconnect', 'rooms/$roomId/live/s$seat/state',
+            ref.onDisconnect().update({'left': true}));
       }
-    } catch (_) {}
+    } catch (e, st) {
+      _logDb('set', 'rooms/$roomId/live/s$seat/state', e, st);
+    }
   }
 
   final Set<String> _disconnectSet = {};
@@ -1111,9 +1378,179 @@ class FirebaseBattleService extends BattleService {
   @override
   Future<void> leave(String roomId, int seat) async {
     try {
-      await _db
-          .ref('rooms/$roomId/live/s$seat/state')
-          .update({'left': true});
+      await _logged(
+        'update',
+        'rooms/$roomId/live/s$seat/state',
+        _db.ref('rooms/$roomId/live/s$seat/state').update({'left': true}),
+      );
+    } catch (e, st) {
+      _logDb('update', 'rooms/$roomId/live/s$seat/state', e, st);
+    }
+  }
+
+  String? get _signedIn => FirebaseAuth.instance.currentUser?.uid ?? _uid;
+  bool _infoConnected = true;
+
+  @override
+  Future<void> markPlayerConnected(String roomId) async {
+    final uid = _signedIn;
+    if (uid == null || roomId.isEmpty) return;
+    final ref = _db.ref('rooms/$roomId/players/$uid');
+    try {
+      await _logged(
+          'onDisconnect', '${ref.path}/cancel', ref.onDisconnect().cancel());
     } catch (_) {}
+    try {
+      await _logged('update', ref.path, ref.update({'connected': true}));
+      await _logged(
+        'onDisconnect',
+        ref.path,
+        ref.onDisconnect().update({
+          'connected': false,
+          'lastSeen': ServerValue.timestamp,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> markOpponentLeft(String roomId) async {
+    final uid = _signedIn;
+    if (uid == null || roomId.isEmpty) return;
+    final ref = _db.ref('rooms/$roomId');
+    try {
+      await _logged(
+        'update',
+        ref.path,
+        ref.update({
+          'status': 'ended',
+          'endedReason': 'opponent_left',
+          'leftByUid': uid,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Stream<bool> watchConnected() {
+    return _observe('.info/connected', _db.ref('.info/connected').onValue)
+        .map((ev) {
+      _infoConnected = ev.snapshot.value == true;
+      return _infoConnected;
+    });
+  }
+
+  @override
+  Future<bool> linkUp() async {
+    try {
+      final snap = await _logged(
+        'get',
+        '.info/connected',
+        _db.ref('.info/connected').get(),
+      );
+      _infoConnected = snap.value == true;
+    } catch (_) {}
+    return _infoConnected;
+  }
+
+  @override
+  Stream<String> watchRoomEnd(String roomId) {
+    return Stream<String>.multi((controller) {
+      Future<void> push() async {
+        if (controller.isClosed) return;
+        final snap = await readRoom(roomId);
+        if (!controller.isClosed) controller.add(snap.fate);
+      }
+
+      final meta = _observe(
+        'rooms/$roomId/meta',
+        _db.ref('rooms/$roomId/meta').onValue,
+      ).listen((_) => push());
+      final status = _observe(
+        'rooms/$roomId/status',
+        _db.ref('rooms/$roomId/status').onValue,
+      ).listen((_) => push());
+      controller.onCancel = () async {
+        await meta.cancel();
+        await status.cancel();
+      };
+    });
+  }
+
+  @override
+  Future<RoomSnap> readRoom(String roomId) async {
+    if (roomId.isEmpty) return const RoomSnap(fate: 'closed');
+    try {
+      final metaSnap = await _logged(
+        'get',
+        'rooms/$roomId/meta',
+        _db.ref('rooms/$roomId/meta').get(),
+      );
+      final statusSnap = await _logged(
+        'get',
+        'rooms/$roomId/status',
+        _db.ref('rooms/$roomId/status').get(),
+      );
+      final reasonSnap = await _logged(
+        'get',
+        'rooms/$roomId/endedReason',
+        _db.ref('rooms/$roomId/endedReason').get(),
+      );
+      final whoSnap = await _logged(
+        'get',
+        'rooms/$roomId/leftByUid',
+        _db.ref('rooms/$roomId/leftByUid').get(),
+      );
+      final status = statusSnap.value;
+      final reason = '${reasonSnap.value ?? ''}';
+      final who = '${whoSnap.value ?? ''}';
+      final uid = _signedIn ?? '';
+      if (status == 'ended' &&
+          reason == 'opponent_left' &&
+          who.isNotEmpty &&
+          who != uid) {
+        return const RoomSnap(fate: 'opponent_left');
+      }
+      if (status == 'ended' && reason == 'opponent_left' && who == uid) {
+        return const RoomSnap(fate: 'self');
+      }
+      if (status == 'ended') return const RoomSnap(fate: 'closed');
+      final meta = metaSnap.value;
+      if (meta is! Map) return const RoomSnap(fate: 'closed');
+      if (meta['status'] == 'cancelled' || meta['status'] != 'started') {
+        return const RoomSnap(fate: 'closed');
+      }
+      final match = _matchFromMeta(roomId, meta);
+      if (match == null) return const RoomSnap(fate: 'closed');
+      return RoomSnap(fate: 'active', match: match);
+    } catch (e, st) {
+      _logDb('get', 'rooms/$roomId', e, st);
+      return const RoomSnap(fate: 'unknown');
+    }
+  }
+
+  MatchInfo? _matchFromMeta(String roomId, Map meta) {
+    final raw = meta['players'];
+    if (raw is! Map) return null;
+    final players = <BattlePlayer>[];
+    for (final v in raw.values) {
+      if (v is Map) players.add(BattlePlayer.fromMap(v));
+    }
+    players.sort((a, b) => a.seat.compareTo(b.seat));
+    final uid = _signedIn;
+    var mySeat = -1;
+    for (final p in players) {
+      if (p.id == uid) mySeat = p.seat;
+    }
+    if (mySeat < 0 || players.isEmpty) return null;
+    return MatchInfo(
+      roomId: roomId,
+      templateId: '${meta['tpl'] ?? ''}',
+      size: (meta['size'] as num?)?.toInt() ?? players.length,
+      mySeat: mySeat,
+      players: players,
+      startAt: (meta['startAt'] as num?)?.toInt() ?? now(),
+      online: true,
+    );
   }
 }

@@ -295,6 +295,7 @@ class _TraceCanvasScreenState extends State<TraceCanvasScreen>
     } catch (_) {}
     s.addToAlbum(widget.item.id, const [], imagePath: path);
     s.completeLesson();
+    s.markTraced(widget.item.id);
     // Lesson of the day: +100 coins the first time today.
     s.completeLessonOfDay(widget.item.id, lessonOfTheDay().id);
 

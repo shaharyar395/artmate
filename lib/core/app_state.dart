@@ -60,6 +60,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Set<String> claimed = {};
   /// Day the Lesson of the day bonus was earned.
   String lessonOfDayDone = '';
+  /// Players you sent a gift to (ids), for the "Send gifts" big goal.
+  Set<String> giftedPlayers = {};
+  /// Days in a row you drew with a real friend, and the last such day.
+  int friendStreak = 0;
+  String friendStreakLast = '';
+  /// Friends you added with their friend code ("Bring a new friend").
+  int codeFriends = 0;
+  /// Trace Art pictures finished at least once (Learn path).
+  Set<String> traced = {};
+  /// The Learn tab's "Ready to draw?" intro was passed.
+  bool learnIntroSeen = false;
   /// People you finished a Draw Together picture with.
   List<Buddy> buddyList = [];
   int get buddies => buddyList.length;
@@ -137,6 +148,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     totalShares = _p.getInt('totalShares') ?? 0;
     claimed = (_p.getStringList('claimed') ?? const []).toSet();
     lessonOfDayDone = _p.getString('lessonOfDayDone') ?? '';
+    giftedPlayers = (_p.getStringList('giftedPlayers') ?? const []).toSet();
+    friendStreak = _p.getInt('friendStreak') ?? 0;
+    friendStreakLast = _p.getString('friendStreakLast') ?? '';
+    codeFriends = _p.getInt('codeFriends') ?? 0;
+    traced = (_p.getStringList('traced') ?? const []).toSet();
+    learnIntroSeen = _p.getBool('learnIntroSeen') ?? false;
     _rollDay();
     buddyList = [
       for (final raw in _p.getStringList('buddyList') ?? const <String>[])
@@ -283,6 +300,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _rollDay();
     todayFriendDraws++;
     totalFriendDraws++;
+    final today = _day(DateTime.now());
+    if (friendStreakLast != today) {
+      final y = DateTime.now().subtract(const Duration(days: 1));
+      friendStreak = friendStreakLast == _day(y) ? friendStreak + 1 : 1;
+      friendStreakLast = today;
+      _p.setInt('friendStreak', friendStreak);
+      _p.setString('friendStreakLast', friendStreakLast);
+    }
     _p.setInt('todayFriendDraws', todayFriendDraws);
     _p.setInt('totalFriendDraws', totalFriendDraws);
     notifyListeners();
@@ -370,6 +395,55 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void setGoalDays(int d) {
     goalDays = d;
     _p.setInt('goalDays', d);
+    notifyListeners();
+  }
+
+  /// Pays [n] coins. False (and nothing paid) when there are not enough.
+  bool spendCoins(int n) {
+    if (coins < n) return false;
+    coins -= n;
+    _p.setInt('coins', coins);
+    notifyListeners();
+    return true;
+  }
+
+  /// A frame received as a gift (or bought).
+  void addFrame(String id) {
+    frames.add(id);
+    _p.setStringList('frames', frames.toList());
+    notifyListeners();
+  }
+
+  void noteGiftSent(String playerId) {
+    if (giftedPlayers.add(playerId)) {
+      _p.setStringList('giftedPlayers', giftedPlayers.toList());
+    }
+    notifyListeners();
+  }
+
+  /// Friend streak that still counts (today or yesterday was a friend day).
+  int get liveFriendStreak {
+    final y = _day(DateTime.now().subtract(const Duration(days: 1)));
+    return friendStreakLast == todayKey || friendStreakLast == y
+        ? friendStreak
+        : 0;
+  }
+
+  void noteCodeFriend() {
+    codeFriends++;
+    _p.setInt('codeFriends', codeFriends);
+    notifyListeners();
+  }
+
+  /// A Trace Art picture was finished (unlocks the next lesson on its path).
+  void markTraced(String itemId) {
+    if (traced.add(itemId)) _p.setStringList('traced', traced.toList());
+    notifyListeners();
+  }
+
+  void setLearnIntroSeen() {
+    learnIntroSeen = true;
+    _p.setBool('learnIntroSeen', true);
     notifyListeners();
   }
 

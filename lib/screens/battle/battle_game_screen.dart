@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../battle/battle_art.dart';
 import '../../battle/battle_data.dart';
 import '../../battle/battle_service.dart';
+import '../../battle/match_link.dart';
 import '../../core/app_state.dart';
 import '../../core/catalog.dart';
 import '../../core/sound.dart';
@@ -32,15 +33,18 @@ import 'battle_result_screen.dart';
 ///   → stays grey and says "Other users haven't finished";
 /// * when everyone is done → turns blue and opens "YOU ARE 1st!".
 class BattleGameScreen extends StatefulWidget {
-  const BattleGameScreen({super.key, required this.match});
+  const BattleGameScreen({super.key, required this.match, this.restore = false});
   final MatchInfo match;
+
+  /// Open this room again after the connection returns.
+  final bool restore;
 
   @override
   State<BattleGameScreen> createState() => _BattleGameScreenState();
 }
 
 class _BattleGameScreenState extends State<BattleGameScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final BattleTemplate _template = templateById(widget.match.templateId);
   late final int _me = widget.match.mySeat;
   late final String _myItem = _template.itemFor(_me);
@@ -73,6 +77,11 @@ class _BattleGameScreenState extends State<BattleGameScreen>
   final Map<int, BattleBot> _bots = {};
   StreamSubscription? _roomSub;
   StreamSubscription? _chatSub;
+  StreamSubscription<bool>? _netSub;
+  StreamSubscription<String>? _endSub;
+  bool _offline = false;
+  bool _iLeft = false;
+  bool _endShown = false;
   Timer? _tick;
   Timer? _bubbleTimer;
   final _chatLog = ValueNotifier<List<(int, String)>>([]);
@@ -96,6 +105,10 @@ class _BattleGameScreenState extends State<BattleGameScreen>
   static const Rect _full = Rect.fromLTWH(-0.04, -0.04, 1.08, 1.08);
   Rect _camFrom = _full;
   Rect _camTo = _full;
+  bool _pinching = false;
+  Rect? _pinchBase;
+  Offset _pinchFocal = Offset.zero;
+  double _pinchScale0 = 1;
 
   BattleService get _svc => BattleService.instance;
   TraceStep get _cur => _steps[_step];
@@ -108,6 +121,14 @@ class _BattleGameScreenState extends State<BattleGameScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.match.online) {
+      MatchLink.screenOpen = true;
+      MatchLink.save(widget.match, mode: 'battle', withFriend: false);
+      BattleService.instance.markPlayerConnected(widget.match.roomId);
+      _netSub = _svc.watchConnected().listen(_onConnected);
+      _endSub = _svc.watchRoomEnd(widget.match.roomId).listen(_onRoomEnd);
+    }
     for (final p in widget.match.players) {
       _seats[p.seat] = SeatState();
       if (p.bot && p.seat != _me && !widget.match.online) {
@@ -129,7 +150,9 @@ class _BattleGameScreenState extends State<BattleGameScreen>
         _checkAllDone();
         _syncStill();
       });
-      _svc.sendState(widget.match.roomId, _me, _myState());
+      if (!widget.restore) {
+        _svc.sendState(widget.match.roomId, _me, _myState());
+      }
       _chatSub = _svc.watchChat(widget.match.roomId).listen((c) {
         if (!mounted || c.$1 == _me) return;
         final text = cleanChat(c.$2);
@@ -157,10 +180,131 @@ class _BattleGameScreenState extends State<BattleGameScreen>
     Future.delayed(const Duration(milliseconds: 700), () {
       if (mounted) _moveCamera();
     });
+    if (widget.restore && widget.match.online) _resumeLink();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.match.online) {
+      _resumeLink();
+    }
+  }
+
+  void _onConnected(bool up) {
+    if (!mounted || _iLeft) return;
+    final back = up && _offline;
+    setState(() => _offline = !up);
+    if (back) _resumeLink();
+  }
+
+  void _onRoomEnd(String fate) {
+    if (_iLeft || _endShown) return;
+    if (fate == 'opponent_left') _showLeft();
+    if (fate == 'closed') _roomGone();
+  }
+
+  void _listenLive() {
+    _roomSub?.cancel();
+    _chatSub?.cancel();
+    _roomSub = _svc.watchRoom(widget.match.roomId).listen((remote) {
+      if (!mounted) return;
+      setState(() {
+        remote.forEach((seat, st) {
+          if (seat == _me || _bots.containsKey(seat)) return;
+          _seats[seat] = st;
+        });
+      });
+      _checkAllDone();
+      _syncStill();
+    });
+    _chatSub = _svc.watchChat(widget.match.roomId).listen((c) {
+      if (!mounted || c.$1 == _me) return;
+      final text = cleanChat(c.$2);
+      if (text.isEmpty) return;
+      _pushChat(c.$1, text, mine: false);
+    });
+  }
+
+  Future<void> _resumeLink() async {
+    if (!widget.match.online || _iLeft || _endShown) return;
+    final up = await _svc.linkUp();
+    if (!mounted || _iLeft || _endShown) return;
+    setState(() => _offline = !up);
+    if (!up) return;
+    await _svc.markPlayerConnected(widget.match.roomId);
+    final snap = await _svc.readRoom(widget.match.roomId);
+    if (!mounted || _iLeft || _endShown) return;
+    if (snap.fate == 'opponent_left') {
+      await _showLeft();
+      return;
+    }
+    if (snap.fate == 'closed') {
+      await _roomGone();
+      return;
+    }
+    if (snap.fate != 'active') return;
+    if (_marks.isEmpty) await _pullMyInk();
+    if (!mounted) return;
+    _listenLive();
+    _svc.sendState(widget.match.roomId, _me, _myState());
+  }
+
+  Future<void> _pullMyInk() async {
+    try {
+      final m = await _svc
+          .watchRoom(widget.match.roomId)
+          .first
+          .timeout(const Duration(seconds: 4));
+      final mine = m[_me];
+      if (mine == null || !mounted) return;
+      setState(() {
+        if (mine.strokes.isNotEmpty) {
+          _marks = List<BStroke>.of(mine.strokes);
+          _undo.clear();
+          _redo.clear();
+        }
+        if (mine.finished) {
+          _finished = true;
+          _step = math.max(0, _steps.length - 1);
+          _myFinishedAt = mine.finishedAt;
+        } else if (mine.step >= 0 && mine.step < _steps.length) {
+          _step = mine.step;
+          _tracker = CoverageTracker(_steps[_step]);
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _showLeft() async {
+    if (_endShown || _iLeft) return;
+    _endShown = true;
+    _netSub?.cancel();
+    _endSub?.cancel();
+    _roomSub?.cancel();
+    _chatSub?.cancel();
+    await MatchLink.clear();
+    if (!mounted) return;
+    await showOpponentLeftDialog(context);
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+
+  Future<void> _roomGone() async {
+    if (_endShown || _iLeft) return;
+    _endShown = true;
+    _netSub?.cancel();
+    _endSub?.cancel();
+    _roomSub?.cancel();
+    _chatSub?.cancel();
+    await MatchLink.clear();
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _netSub?.cancel();
+    _endSub?.cancel();
+    MatchLink.screenOpen = false;
     BattleService.instance.releaseOnline();
     _roomSub?.cancel();
     _chatSub?.cancel();
@@ -324,6 +468,37 @@ class _BattleGameScreenState extends State<BattleGameScreen>
     if (m == null || !widget.match.online) return;
     _svc.sendStroke(widget.match.roomId, _me, m);
     _sendProgressSoon();
+  }
+
+  void _dropFingerStroke() {
+    if (_current == null) return;
+    _current = null;
+    if (_undo.isNotEmpty) _marks = _undo.removeLast();
+    _tracker = CoverageTracker.from(
+        _cur, _marks.where((m) => m.tag == _step));
+  }
+
+  void _pinchTo(ScaleUpdateDetails d, Size size) {
+    final base = _pinchBase;
+    if (base == null) return;
+    final z = (d.scale / _pinchScale0).clamp(0.55, 4.5);
+    final nw = (base.width / z).clamp(0.14, 1.6);
+    final nh = (base.height / z).clamp(0.14, 1.6);
+    final sc = math.min(size.width / base.width, size.height / base.height);
+    final off = size.center(Offset.zero) - base.center * sc;
+    final focal = (_pinchFocal - off) / sc;
+    final fx = ((focal.dx - base.left) / base.width).clamp(0.0, 1.0);
+    final fy = ((focal.dy - base.top) / base.height).clamp(0.0, 1.0);
+    final moved = d.localFocalPoint - _pinchFocal;
+    final rect = Rect.fromLTWH(
+      focal.dx - fx * nw - moved.dx / sc,
+      focal.dy - fy * nh - moved.dy / sc,
+      nw,
+      nh,
+    );
+    _camFrom = rect;
+    _camTo = rect;
+    _cam.value = 1;
   }
 
   /// Sends my bar (current step progress) to the other players, at most
@@ -519,6 +694,7 @@ class _BattleGameScreenState extends State<BattleGameScreen>
     final lines = _marks.where((m) => !m.erase).length;
     final seconds = ((_svc.now() - widget.match.startAt) / 1000).round();
 
+    await MatchLink.clear();
     nav.popUntil((r) => r == route);
     nav.pushReplacement(fadeRoute(BattleResultScreen(
       match: widget.match,
@@ -535,7 +711,14 @@ class _BattleGameScreenState extends State<BattleGameScreen>
   Future<void> _askLeave() async {
     final quit = await showLeaveDialog(context);
     if (!quit || !mounted) return;
-    if (widget.match.online) await _svc.leave(widget.match.roomId, _me);
+    _iLeft = true;
+    _netSub?.cancel();
+    _endSub?.cancel();
+    if (widget.match.online) {
+      await _svc.markOpponentLeft(widget.match.roomId);
+      await _svc.leave(widget.match.roomId, _me);
+    }
+    await MatchLink.clear();
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -662,10 +845,39 @@ class _BattleGameScreenState extends State<BattleGameScreen>
                         }
 
                         return GestureDetector(
-                          onPanStart: (d) => _onStart(norm(d.localPosition)),
-                          onPanUpdate: (d) => _onUpdate(norm(d.localPosition)),
-                          onPanEnd: (_) => _onEnd(),
-                          onPanCancel: _onEnd,
+                          onScaleStart: (d) {
+                            if (d.pointerCount > 1) {
+                              _pinching = true;
+                              _dropFingerStroke();
+                              _pinchBase = _currentView;
+                              _pinchFocal = d.localFocalPoint;
+                              _pinchScale0 = 1;
+                            } else {
+                              _pinching = false;
+                              _onStart(norm(d.localFocalPoint));
+                            }
+                          },
+                          onScaleUpdate: (d) {
+                            if (_pinching || d.pointerCount > 1) {
+                              if (!_pinching) {
+                                _pinching = true;
+                                _dropFingerStroke();
+                                _pinchBase = _currentView;
+                                _pinchFocal = d.localFocalPoint;
+                                _pinchScale0 = d.scale == 0 ? 1 : d.scale;
+                              }
+                              setState(() => _pinchTo(d, size));
+                            } else {
+                              _onUpdate(norm(d.localFocalPoint));
+                            }
+                          },
+                          onScaleEnd: (_) {
+                            if (_pinching) {
+                              _pinching = false;
+                            } else {
+                              _onEnd();
+                            }
+                          },
                           child: ClipRect(
                             child: AnimatedBuilder(
                               animation: Listenable.merge([_blink, _cam]),
@@ -757,6 +969,7 @@ class _BattleGameScreenState extends State<BattleGameScreen>
                     child: CelebrationOverlay(
                         key: ValueKey('p$_step$_finished'),
                         praise: _praise!)),
+              if (_offline) const ReconnectCover(),
             ],
           ),
         ),

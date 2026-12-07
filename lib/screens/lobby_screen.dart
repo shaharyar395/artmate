@@ -22,6 +22,9 @@ class LobbyScreen extends StatefulWidget {
   /// Which tab is showing; other pages set this to switch tabs.
   static final ValueNotifier<int> tab = ValueNotifier(0);
 
+  /// Space the floating tab bar takes at the bottom of every tab page.
+  static const double navSpace = 86;
+
   @override
   State<LobbyScreen> createState() => _LobbyScreenState();
 }
@@ -149,28 +152,43 @@ class _LobbyScreenState extends State<LobbyScreen> {
       valueListenable: LobbyScreen.tab,
       builder: (context, tab, _) => Scaffold(
         backgroundColor: AppColors.pageBg,
-        body: Column(
-          children: [
-            Expanded(
-              child: IndexedStack(
-                index: tab,
-                children: const [
-                  DrawTogetherScreen(home: true),
-                  FriendTab(),
-                  LearnTab(),
-                  ChallengeTab(),
-                ],
+        body: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              Expanded(
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: IndexedStack(
+                        index: tab,
+                        children: const [
+                          DrawTogetherScreen(home: true),
+                          FriendTab(),
+                          LearnTab(),
+                          ChallengeTab(),
+                        ],
+                      ),
+                    ),
+                    // Floating tab bar over the page.
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 10,
+                      child: _BottomNav(
+                        index: tab,
+                        onTap: (i) {
+                          AppScope.read(context).tap();
+                          LobbyScreen.tab.value = i;
+                        },
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const Center(child: AdBanner()),
-            _BottomNav(
-              index: tab,
-              onTap: (i) {
-                AppScope.read(context).tap();
-                LobbyScreen.tab.value = i;
-              },
-            ),
-          ],
+              const Center(child: AdBanner()),
+            ],
+          ),
         ),
       ),
     );
@@ -192,17 +210,19 @@ class _BottomNav extends StatelessWidget {
       (Icons.emoji_events_rounded, 'tabChallenge', AppColors.coin),
     ];
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: AppColors.navBg,
-        boxShadow: [
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: const Color(0xFFE6EEF8)),
+        boxShadow: const [
           BoxShadow(
-              color: Color(0x14000000), blurRadius: 10, offset: Offset(0, -2)),
+              color: Color(0x261B2B4B), blurRadius: 18, offset: Offset(0, 6)),
         ],
       ),
-      child: SafeArea(
-        top: false,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(30),
         child: SizedBox(
-          height: 62,
+          height: 64,
           child: Row(
             children: [
               for (var i = 0; i < items.length; i++)

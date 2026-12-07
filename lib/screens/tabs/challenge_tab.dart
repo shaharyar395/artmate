@@ -170,6 +170,36 @@ class _ChallengeTabState extends State<ChallengeTab> {
           goal: 5,
           goTab: 2,
         ),
+        _Task(
+          id: 'big_friend_streak_7',
+          emoji: '📅',
+          title: tr(context, 'bgFriendStreak', {'n': '7'}),
+          sub: tr(context, 'bgFriendStreakSub'),
+          reward: 2000,
+          progress: s.liveFriendStreak,
+          goal: 7,
+          goTab: 0,
+        ),
+        _Task(
+          id: 'big_gifts_100',
+          emoji: '🎁',
+          title: tr(context, 'bgGifts', {'n': '100'}),
+          sub: tr(context, 'bgGiftsSub'),
+          reward: 3000,
+          progress: s.giftedPlayers.length,
+          goal: 100,
+          goTab: 0,
+        ),
+        _Task(
+          id: 'big_bring_friend',
+          emoji: '💌',
+          title: tr(context, 'bgBring'),
+          sub: tr(context, 'bgBringSub'),
+          reward: 1000,
+          progress: s.codeFriends,
+          goal: 1,
+          goTab: 1,
+        ),
       ];
 
   void _coinsInfo() {
@@ -199,7 +229,8 @@ class _ChallengeTabState extends State<ChallengeTab> {
       child: SafeArea(
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+          padding: const EdgeInsets.fromLTRB(
+              16, 10, 16, 24 + LobbyScreen.navSpace),
           children: [
             Row(
               children: [

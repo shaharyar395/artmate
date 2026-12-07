@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_state.dart';
 import '../../core/daily.dart';
+import '../../core/learn_path.dart';
 import '../../core/strings.dart';
 import '../../core/theme.dart';
 import '../../core/trace_art_model.dart';
@@ -12,6 +13,8 @@ import '../../widgets/anim.dart';
 import '../../widgets/common.dart';
 import '../../widgets/trace_item_art.dart';
 import '../battle/select_room_screen.dart';
+import '../learn/my_progress_screen.dart';
+import '../learn/topic_path_screen.dart';
 import '../lobby_screen.dart';
 import '../trace_art_screen.dart';
 import '../trace_preview_screen.dart';
@@ -23,7 +26,8 @@ class LearnTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    AppScope.of(context);
+    final s = AppScope.of(context);
+    if (s.learnIntroSeen) return const _Topics();
     final picks = kTraceItems.where((i) => !i.isNeon).toList();
     final start = DateTime.now().day % (picks.length - 6).clamp(1, 999);
     final six = picks.skip(start).take(6).toList();
@@ -32,7 +36,8 @@ class LearnTab extends StatelessWidget {
       child: SafeArea(
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(
+              16, 12, 16, 24 + LobbyScreen.navSpace),
           children: [
             Center(
               child: OutlinedText(tr(context, 'stepByStep'),
@@ -54,33 +59,27 @@ class LearnTab extends StatelessWidget {
               ),
               child: Column(
                 children: [
-                  GridView.count(
-                    crossAxisCount: 3,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    children: [
-                      for (var i = 0; i < six.length; i++)
-                        Bob(
-                          phase: i / 6,
-                          amplitude: 3,
-                          child: Pressable(
-                            onTap: () => Navigator.of(context).push(
-                                slideRoute(TracePreviewScreen(item: six[i]))),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: i.isEven
-                                    ? AppColors.coralSoft
-                                    : AppColors.tealSoft,
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              padding: const EdgeInsets.all(10),
-                              child: TraceItemArt(item: six[i]),
-                            ),
+                  SizedBox(
+                    height: 168,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: six.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 10),
+                      itemBuilder: (_, i) => Pressable(
+                        onTap: () => Navigator.of(context).push(
+                            slideRoute(TracePreviewScreen(item: six[i]))),
+                        child: Container(
+                          width: 78,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: AppColors.border),
                           ),
+                          padding: const EdgeInsets.all(8),
+                          child: TraceItemArt(item: six[i]),
                         ),
-                    ],
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 16),
                   Text(tr(context, 'readyToDraw'),
@@ -93,8 +92,7 @@ class LearnTab extends StatelessWidget {
                   const SizedBox(height: 14),
                   PrimaryButton(
                     label: tr(context, 'letsStart'),
-                    onPressed: () => Navigator.of(context)
-                        .push(slideRoute(const TraceArtScreen())),
+                    onPressed: s.setLearnIntroSeen,
                   ),
                 ],
               ),
@@ -122,6 +120,135 @@ class LearnTab extends StatelessWidget {
               onTap: () => Navigator.of(context)
                   .push(slideRoute(const SelectRoomScreen())),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Pick a topic to learn": topic cards → path of lessons, My progress,
+/// and our Trace Art / Art Battle modes.
+class _Topics extends StatelessWidget {
+  const _Topics();
+
+  @override
+  Widget build(BuildContext context) {
+    AppScope.of(context);
+    return Container(
+      color: AppColors.pageBg,
+      child: SafeArea(
+        bottom: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+              16, 12, 16, 24 + LobbyScreen.navSpace),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(tr(context, 'pickTopic'),
+                      style: nunito(22, weight: FontWeight.w900)),
+                ),
+                Pressable(
+                  onTap: () => Navigator.of(context)
+                      .push(slideRoute(const MyProgressScreen())),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Emoji('🏆', size: 15),
+                        const SizedBox(width: 4),
+                        Text(tr(context, 'myProgress'),
+                            style: nunito(13, weight: FontWeight.w800)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            for (var i = 0; i < kLearnTopics.length; i++) ...[
+              StaggerIn(
+                index: i,
+                child: _TopicCard(topic: kLearnTopics[i]),
+              ),
+              const SizedBox(height: 12),
+            ],
+            const SizedBox(height: 10),
+            Text(tr(context, 'moreWays'),
+                style: nunito(18, weight: FontWeight.w900)),
+            const SizedBox(height: 12),
+            ModeBanner(
+              asset: 'banner_trace_art.png',
+              title: 'TRACE\nART',
+              colors: const [Color(0xFF63D3FF), Color(0xFFA6ECFF)],
+              border: const Color(0xFF9FDFFF),
+              art: const EmojiCluster(['🌿', '🐶', '✏️']),
+              onTap: () => Navigator.of(context)
+                  .push(slideRoute(const TraceArtScreen())),
+            ),
+            const SizedBox(height: 18),
+            ModeBanner(
+              asset: 'banner_art_battle.png',
+              title: 'ART\nBATTLE',
+              colors: const [Color(0xFFC6F78F), Color(0xFFA5EE68)],
+              border: const Color(0xFF7FDD5E),
+              art: const BattleArt(),
+              onTap: () => Navigator.of(context)
+                  .push(slideRoute(const SelectRoomScreen())),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopicCard extends StatelessWidget {
+  const _TopicCard({required this.topic});
+  final LearnTopic topic;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = topic.category == 'neon';
+    return Pressable(
+      onTap: () => Navigator.of(context)
+          .push(slideRoute(TopicPathScreen(topic: topic))),
+      child: Container(
+        height: 118,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(colors: [topic.a, topic.b]),
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x141B2B4B), blurRadius: 10, offset: Offset(0, 4)),
+          ],
+        ),
+        padding: const EdgeInsets.fromLTRB(18, 12, 14, 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(tr(context, topic.key),
+                  style: nunito(22,
+                      weight: FontWeight.w900,
+                      color: dark ? Colors.white : AppColors.ink)),
+            ),
+            for (var i = 0; i < topic.emojis.length; i++)
+              Bob(
+                phase: i / 3,
+                amplitude: 3,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Emoji(topic.emojis[i], size: i == 1 ? 42 : 32),
+                ),
+              ),
           ],
         ),
       ),

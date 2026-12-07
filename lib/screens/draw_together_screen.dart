@@ -115,8 +115,9 @@ class _DrawTogetherScreenState extends State<DrawTogetherScreen> {
     }
   }
 
-  /// Random Match: a random picture, matched with whoever is online.
+  /// Random Match: straight into a search with anyone online.
   Future<void> _randomMatch() async {
+    if (kDtTemplates.isEmpty) return;
     final t = kDtTemplates[math.Random().nextInt(kDtTemplates.length)];
     final result = await Navigator.of(context)
         .push(fadeRoute(DtGameScreen(template: t, quick: true)));
@@ -221,8 +222,8 @@ class _DrawTogetherScreenState extends State<DrawTogetherScreen> {
                                     ),
                                   ),
                                 SliverPadding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                      18, 10, 18, 110),
+                                  padding: EdgeInsets.fromLTRB(18, 10, 18,
+                                      110 + (widget.home ? LobbyScreen.navSpace : 0)),
                                   sliver: SliverGrid(
                                     gridDelegate:
                                         const SliverGridDelegateWithFixedCrossAxisCount(
@@ -252,7 +253,7 @@ class _DrawTogetherScreenState extends State<DrawTogetherScreen> {
                     right: 16,
                     bottom: 16 +
                         (widget.home
-                            ? 0
+                            ? LobbyScreen.navSpace
                             : MediaQuery.of(context).padding.bottom),
                     child: _FloatingButtons(
                       compact: _compact,

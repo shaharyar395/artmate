@@ -59,6 +59,13 @@
 - Friend invites write `matchmaking/online/<uid>/invite` with `type: 'friend'` and a room code; `OnlinePlayers` shows an Accept dialog and joins with `DtGameScreen(joinCode:)`.
 - Content requests are written to `rooms/_requests/chat` (inside the existing rules).
 
+## Update 2026-12-07 (build 2026-12-07a)
+- Floating tab bar: `_BottomNav` in `lobby_screen.dart` floats over the tabs (rounded, shadow). Tabs keep `LobbyScreen.navSpace` free at the bottom. The single `AdBanner` sits under it.
+- Real people only: the "I'll draw by myself" (computer buddy) button was removed from `DtLobbyScreen`. Random Match first opens `PickDrawingScreen` (3 pictures, "For you", Shuffle) and then searches `dt_public`.
+- Draw Together extras (live on Firebase, `rooms/<roomId>/events`): 🎁 gifts (Gift / Effect / Frame, paid with coins, `lib/dt/gifts.dart`, sheet `dt_gift_sheet.dart`). Both phones play the animation. A frame gift is added to the receiver's `frames` and can be worn (`RingFramePainter` in `FramedAvatar`). Tap the partner's tile → Mute chat / Add friend (sends a friend request event). "Skip" shows when a step has no ink after 20 s.
+- Learn tab: after the "Ready to draw?" intro (`learnIntroSeen`) it shows topics (`lib/core/learn_path.dart`) → `TopicPathScreen` (lesson card + "My drawing path" with levels, lessons open one by one using `AppState.traced`) and `MyProgressScreen` (My drawings, Colours wheel, My map, Stickers).
+- New big goals: friend streak 7 days (`liveFriendStreak`), gifts to 100 players (`giftedPlayers`), bring a new friend (`codeFriends`).
+
 ## Conventions
 - State: `AppScope.of(context)` / `AppScope.read(context)`; no external state library.
 - Every UI string goes through `tr()` and must be added to **all 8** language maps in `lib/core/strings.dart`.

@@ -183,6 +183,7 @@ class _DtLobbyScreenState extends State<DtLobbyScreen>
     }
   }
 
+  // ignore: unused_element
   Future<void> _drawAlone() async {
     AppScope.read(context).tap();
     _leaving = true;
@@ -441,13 +442,8 @@ class _DtLobbyScreenState extends State<DtLobbyScreen>
                       label: tr(context, 'letsDraw'), onTap: _letsDraw),
                 ),
               ),
-              TextButton(
-                onPressed: _drawAlone,
-                child: Text(tr(context, 'drawMyself'),
-                    style: nunito(14,
-                        weight: FontWeight.w700,
-                        color: const Color(0xFF1677FF))),
-              ),
+              // Real people only: no "draw with the computer" button.
+              const SizedBox(height: 12),
             ],
           ),
         ),

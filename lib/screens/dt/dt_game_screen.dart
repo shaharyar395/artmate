@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../../battle/battle_data.dart' show BStroke, SeatState, BattlePlayer;
 import '../../battle/battle_service.dart';
+import '../../battle/match_link.dart';
 import '../../battle/bot_player.dart' show stableHash, botName;
 import '../../core/app_state.dart';
 import '../../core/catalog.dart';
@@ -16,10 +17,12 @@ import '../../core/theme.dart';
 import '../../core/trace_art_model.dart';
 import '../../core/trace_steps.dart';
 import '../../dt/dt_session.dart';
+import '../../dt/gifts.dart';
 import '../../widgets/celebration.dart';
 import '../../widgets/common.dart';
 import '../../widgets/draw_kit.dart';
 import 'dt_chat.dart';
+import 'dt_gift_sheet.dart';
 import 'dt_result_screen.dart';
 import 'dt_start.dart';
 import '../../core/sound.dart';
@@ -39,6 +42,7 @@ class DtGameScreen extends StatefulWidget {
     this.presetMatch,
     this.solo = false,
     this.withFriend = false,
+    this.restore = false,
   });
   final DtTemplate template;
 
@@ -58,6 +62,9 @@ class DtGameScreen extends StatefulWidget {
   /// Friend from a room code: free text chat is allowed.
   final bool withFriend;
 
+  /// Open an active room again after the connection returns.
+  final bool restore;
+
   @override
   State<DtGameScreen> createState() => _DtGameScreenState();
 }
@@ -65,7 +72,7 @@ class DtGameScreen extends StatefulWidget {
 enum _Phase { finding, ready, countdown, drawing }
 
 class _DtGameScreenState extends State<DtGameScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   _Phase _phase = _Phase.finding;
   late DtTemplate _template = widget.template;
   DtSession? _session;
@@ -101,11 +108,25 @@ class _DtGameScreenState extends State<DtGameScreen>
   final Stopwatch _clock = Stopwatch();
   final GlobalKey _menuKey = GlobalKey();
 
+  // gifts, friend request, skip
+  GiftItem? _gift;
+  String _giftEmoji = '';
+  final List<(GiftItem, String)> _giftQueue = [];
+  String? _toast;
+  Timer? _toastTimer;
+  bool _friendSent = false;
+  int _stepAt = 0;
+  Timer? _skipTick;
+
   late final AnimationController _cam = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 650));
   static const Rect _full = Rect.fromLTWH(-0.04, -0.04, 1.08, 1.08);
   Rect _camFrom = _full;
   Rect _camTo = _full;
+  bool _pinching = false;
+  Rect? _pinchBase;
+  Offset _pinchFocal = Offset.zero;
+  double _pinchScale0 = 1;
 
   DtSession get _s => _session!;
   TraceStep get _cur => _s.mySteps[_step];
@@ -114,10 +135,12 @@ class _DtGameScreenState extends State<DtGameScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    MatchLink.screenOpen = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final m = widget.presetMatch;
       if (m != null) {
-        _begin(m);
+        _begin(m, restore: widget.restore);
       } else {
         _find();
       }
@@ -125,11 +148,28 @@ class _DtGameScreenState extends State<DtGameScreen>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _session != null &&
+        _s.online &&
+        _phase != _Phase.finding) {
+      _resumeLink();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _netSub?.cancel();
+    _endSub?.cancel();
+    MatchLink.screenOpen = false;
     BattleService.instance.releaseOnline();
     _cam.dispose();
     _bubbleTimer?.cancel();
     _progressTimer?.cancel();
+    _toastTimer?.cancel();
+    _skipTick?.cancel();
+    _session?.event.removeListener(_onEvent);
     _session?.chat.removeListener(_onChat);
     _session?.partnerState.removeListener(_onPartner);
     if (!_handedOver) _session?.dispose();
@@ -137,6 +177,11 @@ class _DtGameScreenState extends State<DtGameScreen>
   }
 
   bool _handedOver = false;
+  bool _iLeft = false;
+  bool _offline = false;
+  bool _endShown = false;
+  StreamSubscription<bool>? _netSub;
+  StreamSubscription<String>? _endSub;
 
   // ------------------------------------------------------------ matching
   Future<void> _find() async {
@@ -213,7 +258,7 @@ class _DtGameScreenState extends State<DtGameScreen>
     _find();
   }
 
-  Future<void> _begin(MatchInfo info) async {
+  Future<void> _begin(MatchInfo info, {bool restore = false}) async {
     final svc = BattleService.instance;
     final rnd = math.Random(stableHash(info.roomId));
     final players = [
@@ -233,7 +278,7 @@ class _DtGameScreenState extends State<DtGameScreen>
       size: 2,
       mySeat: info.mySeat,
       players: players,
-      startAt: svc.now() + 4200,
+      startAt: restore ? info.startAt : svc.now() + 4200,
       online: info.online,
     );
     _template = dtTemplateById(info.templateId);
@@ -241,6 +286,26 @@ class _DtGameScreenState extends State<DtGameScreen>
       ..withFriend = widget.withFriend || _joining;
     _session!.chat.addListener(_onChat);
     _session!.partnerState.addListener(_onPartner);
+    _session!.event.addListener(_onEvent);
+    await _armMatch();
+    if (restore) {
+      _s.start();
+      _clock.start();
+      _stepAt = DateTime.now().millisecondsSinceEpoch;
+      _skipTick = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (mounted && _phase == _Phase.drawing && !_hasInk) setState(() {});
+      });
+      _camFrom = _camTo = _full.shift(_myOff);
+      _palette = _paletteFor(_s);
+      _color = _s.mySteps.isEmpty ? Colors.pink : _s.mySteps.first.color!;
+      setState(() {
+        _phase = _Phase.drawing;
+        _tracker = CoverageTracker(_cur);
+      });
+      _moveCamera();
+      await _resumeLink();
+      return;
+    }
     _camFrom = _camTo = _full.shift(_myOff);
     _palette = _paletteFor(_s);
     _color = _s.mySteps.isEmpty ? Colors.pink : _s.mySteps.first.color!;
@@ -260,6 +325,10 @@ class _DtGameScreenState extends State<DtGameScreen>
     }
     _s.start();
     _clock.start();
+    _stepAt = DateTime.now().millisecondsSinceEpoch;
+    _skipTick = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted && _phase == _Phase.drawing && !_hasInk) setState(() {});
+    });
     setState(() {
       _phase = _Phase.drawing;
       _tracker = CoverageTracker(_cur);
@@ -271,6 +340,101 @@ class _DtGameScreenState extends State<DtGameScreen>
     _token++;
     await BattleService.instance.cancelSearch();
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _armMatch() async {
+    if (_session == null || !_s.online) return;
+    MatchLink.screenOpen = true;
+    await MatchLink.save(_s.match, mode: 'dt', withFriend: _s.withFriend);
+    await BattleService.instance.markPlayerConnected(_s.match.roomId);
+    _netSub ??=
+        BattleService.instance.watchConnected().listen(_onConnected);
+    _endSub ??=
+        BattleService.instance.watchRoomEnd(_s.match.roomId).listen(_onRoomEnd);
+  }
+
+  void _onConnected(bool up) {
+    if (!mounted || _iLeft) return;
+    final back = up && _offline;
+    setState(() => _offline = !up);
+    if (back) _resumeLink();
+  }
+
+  void _onRoomEnd(String fate) {
+    if (_iLeft || _endShown) return;
+    if (fate == 'opponent_left') _showLeft();
+    if (fate == 'closed') _roomGone();
+  }
+
+  Future<void> _resumeLink() async {
+    if (_session == null || !_s.online || _iLeft || _endShown) return;
+    final up = await BattleService.instance.linkUp();
+    if (!mounted || _iLeft || _endShown) return;
+    setState(() => _offline = !up);
+    if (!up) return;
+    await BattleService.instance.markPlayerConnected(_s.match.roomId);
+    final snap = await BattleService.instance.readRoom(_s.match.roomId);
+    if (!mounted || _iLeft || _endShown) return;
+    if (snap.fate == 'opponent_left') {
+      await _showLeft();
+      return;
+    }
+    if (snap.fate == 'closed') {
+      await _roomGone();
+      return;
+    }
+    if (snap.fate != 'active' || _phase != _Phase.drawing) return;
+    if (_strokes.isEmpty) await _pullMyInk();
+    if (!mounted || _session == null) return;
+    _s.reattach();
+    _s.sendProgress(_step, progress: _tracker?.fraction ?? 0);
+  }
+
+  Future<void> _pullMyInk() async {
+    if (_session == null || !_s.online) return;
+    try {
+      final m = await BattleService.instance
+          .watchRoom(_s.match.roomId)
+          .first
+          .timeout(const Duration(seconds: 4));
+      final mine = m[_s.mySeat];
+      if (mine == null || !mounted) return;
+      setState(() {
+        if (mine.strokes.isNotEmpty) {
+          _strokes = List<BStroke>.of(mine.strokes);
+          _undo.clear();
+          _redo.clear();
+        }
+        if (_s.mySteps.isEmpty) return;
+        if (mine.finished) {
+          _step = _s.mySteps.length - 1;
+        } else if (mine.step >= 0 && mine.step < _s.mySteps.length) {
+          _step = mine.step;
+        }
+        _tracker = CoverageTracker(_cur);
+        _color = _cur.color ?? _color;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _showLeft() async {
+    if (_endShown || _iLeft) return;
+    _endShown = true;
+    _netSub?.cancel();
+    _endSub?.cancel();
+    await MatchLink.clear();
+    if (!mounted) return;
+    await showOpponentLeftDialog(context);
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+  }
+
+  Future<void> _roomGone() async {
+    if (_endShown || _iLeft) return;
+    _endShown = true;
+    _netSub?.cancel();
+    _endSub?.cancel();
+    await MatchLink.clear();
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   List<Color> _paletteFor(DtSession s) {
@@ -314,6 +478,7 @@ class _DtGameScreenState extends State<DtGameScreen>
   void _onChat() {
     final c = _session?.chat.value;
     if (c == null || !mounted) return;
+    if (_s.muted && c.$1 != _s.mySeat) return;
     _bubbleTimer?.cancel();
     Sound.instance.play(Sfx.chat);
     setState(() {
@@ -328,6 +493,222 @@ class _DtGameScreenState extends State<DtGameScreen>
   Future<void> _openChat() async {
     AppScope.read(context).tap();
     await showDtChatSheet(context, _s);
+  }
+
+  // ------------------------------------------------------------ gifts
+  void _showToast(String text) {
+    _toastTimer?.cancel();
+    setState(() => _toast = text);
+    _toastTimer = Timer(const Duration(milliseconds: 3200), () {
+      if (mounted) setState(() => _toast = null);
+    });
+  }
+
+  void _playGift(GiftItem g, String receiverEmoji) {
+    if (_gift != null) {
+      _giftQueue.add((g, receiverEmoji));
+      return;
+    }
+    Sound.instance.play(Sfx.praise);
+    setState(() {
+      _gift = g;
+      _giftEmoji = receiverEmoji;
+    });
+  }
+
+  void _giftDone() {
+    if (!mounted) return;
+    setState(() => _gift = null);
+    if (_giftQueue.isNotEmpty) {
+      final next = _giftQueue.removeAt(0);
+      Future.delayed(const Duration(milliseconds: 200), () {
+        if (mounted) _playGift(next.$1, next.$2);
+      });
+    }
+  }
+
+  Future<void> _openGift() async {
+    if (_session == null || _phase != _Phase.drawing) return;
+    final app = AppScope.read(context);
+    app.tap();
+    final g = await showGiftSheet(context,
+        partnerName: _s.partner.name, partnerAvatar: _s.partner.avatar);
+    if (g == null || !mounted) return;
+    _s.sendEvent({'type': 'gift', 'id': g.id, 'name': app.username});
+    app.noteGiftSent(_s.partner.id);
+    _playGift(g, kAvatars[_s.partner.avatar % kAvatars.length]);
+    _showToast(tr(context, 'youSentGift',
+        {'gift': tr(context, g.nameKey), 'name': _s.partner.name}));
+  }
+
+  /// A gift or friend request from the partner, live.
+  void _onEvent() {
+    final e = _session?.event.value;
+    if (e == null || !mounted) return;
+    final app = AppScope.read(context);
+    final type = '${e['type'] ?? ''}';
+    if (type == 'gift') {
+      final g = giftById('${e['id'] ?? ''}');
+      if (g == null) return;
+      _playGift(g, kAvatars[app.avatarIndex % kAvatars.length]);
+      _showToast(tr(context, 'sentYouGift',
+          {'name': _s.partner.name, 'gift': tr(context, g.nameKey)}));
+      if (g.kind == GiftKind.frame) {
+        app.addFrame(g.id);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          duration: const Duration(seconds: 5),
+          content: Text(tr(context, 'gotFrameGift')),
+          action: SnackBarAction(
+              label: tr(context, 'useBtn'), onPressed: () => app.setFrame(g.id)),
+        ));
+      }
+    } else if (type == 'friend') {
+      _showToast(tr(context, 'friendRequestFrom', {'name': _s.partner.name}));
+      if (!app.buddyList.any((b) => b.id == _s.partner.id)) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          duration: const Duration(seconds: 5),
+          content: Text(tr(context, 'friendRequestFrom',
+              {'name': _s.partner.name})),
+          action: SnackBarAction(
+              label: tr(context, 'addFriend'),
+              onPressed: () => app.addBuddy(
+                  _s.partner.id, _s.partner.name, _s.partner.avatar)),
+        ));
+      }
+    }
+  }
+
+  /// Tap the partner's tile: mute chat / add friend.
+  Future<void> _openPartner() async {
+    if (_session == null) return;
+    final app = AppScope.read(context);
+    app.tap();
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black12,
+      builder: (ctx) => Align(
+        alignment: Alignment.topLeft,
+        child: Padding(
+          padding: EdgeInsets.only(
+              top: MediaQuery.of(ctx).padding.top + 100, left: 40),
+          child: Material(
+            color: Colors.white,
+            elevation: 6,
+            borderRadius: BorderRadius.circular(16),
+            child: StatefulBuilder(
+              builder: (ctx, setLocal) => SizedBox(
+                width: 220,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_s.partner.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: nunito(15, weight: FontWeight.w900)),
+                      Text(tr(ctx, 'drawingWithYou'),
+                          style: nunito(12,
+                              weight: FontWeight.w600, color: AppColors.sub)),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(Icons.volume_off_rounded,
+                              size: 20, color: AppColors.teal),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: Text(tr(ctx, 'muteChat'),
+                                  style:
+                                      nunito(14, weight: FontWeight.w700))),
+                          Switch(
+                            value: _s.muted,
+                            onChanged: (v) {
+                              setLocal(() => _s.muted = v);
+                              if (v) setState(() => _bubble = null);
+                            },
+                          ),
+                        ],
+                      ),
+                      InkWell(
+                        onTap: _friendSent ||
+                                app.buddyList.any((b) => b.id == _s.partner.id)
+                            ? null
+                            : () {
+                                app.addBuddy(_s.partner.id, _s.partner.name,
+                                    _s.partner.avatar);
+                                _s.sendEvent(
+                                    {'type': 'friend', 'name': app.username});
+                                setLocal(() => _friendSent = true);
+                                _showToast(tr(context, 'friendRequestSent'));
+                              },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Row(
+                            children: [
+                              Icon(Icons.person_add_alt_1_rounded,
+                                  size: 20,
+                                  color: _friendSent
+                                      ? AppColors.navIdle
+                                      : AppColors.blue),
+                              const SizedBox(width: 8),
+                              Text(
+                                  tr(
+                                      ctx,
+                                      _friendSent ||
+                                              app.buddyList.any(
+                                                  (b) => b.id == _s.partner.id)
+                                          ? 'sentWord'
+                                          : 'addFriend'),
+                                  style: nunito(14,
+                                      weight: FontWeight.w700,
+                                      color: _friendSent
+                                          ? AppColors.navIdle
+                                          : AppColors.ink)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool get _showSkip =>
+      _session != null &&
+      _phase == _Phase.drawing &&
+      !_busy &&
+      !_hasInk &&
+      DateTime.now().millisecondsSinceEpoch - _stepAt > 20000;
+
+  /// Skip a step that is too hard (no praise, a low score for it).
+  Future<void> _skip() async {
+    if (!_showSkip) return;
+    AppScope.read(context).tap();
+    _scores.add(0.3);
+    final last = _step == _s.mySteps.length - 1;
+    _s.sendProgress(_step + 1, finished: last, accuracy: _avg());
+    if (last) {
+      setState(() => _busy = true);
+      await _finish();
+      return;
+    }
+    setState(() {
+      _step++;
+      _stepAt = DateTime.now().millisecondsSinceEpoch;
+      _undo.clear();
+      _redo.clear();
+      _tracker = CoverageTracker(_cur);
+      _color = _cur.color!;
+      _eraser = false;
+    });
+    _moveCamera();
   }
 
   // ------------------------------------------------------------ camera
@@ -396,6 +777,38 @@ class _DtGameScreenState extends State<DtGameScreen>
     _sendProgressSoon();
   }
 
+  /// A second finger means zoom, so the line the first finger started is dropped.
+  void _dropFingerStroke() {
+    if (_current == null) return;
+    _current = null;
+    if (_undo.isNotEmpty) _strokes = _undo.removeLast();
+    _tracker = CoverageTracker.from(
+        _cur, _strokes.where((s) => s.tag == _step));
+  }
+
+  void _pinchTo(ScaleUpdateDetails d, Size size) {
+    final base = _pinchBase;
+    if (base == null) return;
+    final z = (d.scale / _pinchScale0).clamp(0.55, 4.5);
+    final nw = (base.width / z).clamp(0.16, 2.8);
+    final nh = (base.height / z).clamp(0.16, 2.8);
+    final sc = math.min(size.width / base.width, size.height / base.height);
+    final off = size.center(Offset.zero) - base.center * sc;
+    final focal = (_pinchFocal - off) / sc;
+    final fx = ((focal.dx - base.left) / base.width).clamp(0.0, 1.0);
+    final fy = ((focal.dy - base.top) / base.height).clamp(0.0, 1.0);
+    final moved = d.localFocalPoint - _pinchFocal;
+    final rect = Rect.fromLTWH(
+      focal.dx - fx * nw - moved.dx / sc,
+      focal.dy - fy * nh - moved.dy / sc,
+      nw,
+      nh,
+    );
+    _camFrom = rect;
+    _camTo = rect;
+    _cam.value = 1;
+  }
+
   /// Shares my current-step bar with my partner (it can go down too when I
   /// colour outside or erase), at most every 400 ms.
   Timer? _progressTimer;
@@ -459,6 +872,7 @@ class _DtGameScreenState extends State<DtGameScreen>
       _praise = null;
       _busy = false;
       _step++;
+      _stepAt = DateTime.now().millisecondsSinceEpoch;
       _undo.clear();
       _redo.clear();
       _tracker = CoverageTracker(_cur);
@@ -493,7 +907,10 @@ class _DtGameScreenState extends State<DtGameScreen>
         _s.partner.avatar);
     final points = (60 + _avg() * 40).round().clamp(0, 100);
     _handedOver = true;
-    Navigator.of(context).pushReplacement(fadeRoute(DtResultScreen(
+    final nav = Navigator.of(context);
+    await MatchLink.clear();
+    if (!mounted) return;
+    nav.pushReplacement(fadeRoute(DtResultScreen(
       session: _s,
       myStrokes: _strokes,
       points: points,
@@ -509,7 +926,14 @@ class _DtGameScreenState extends State<DtGameScreen>
     }
     final quit = await showLeaveDialog(context);
     if (quit && mounted) {
-      await _session?.leave();
+      _iLeft = true;
+      _netSub?.cancel();
+      _endSub?.cancel();
+      if (_session != null && _s.online) {
+        await BattleService.instance.markOpponentLeft(_s.match.roomId);
+        await _session?.leave();
+      }
+      await MatchLink.clear();
       if (mounted) Navigator.of(context).pop();
     }
   }
@@ -585,6 +1009,7 @@ class _DtGameScreenState extends State<DtGameScreen>
                       myAvatar: AppScope.read(context).avatarIndex,
                       partner: _s.partner,
                       partnerDone: _s.partnerState.value.finished,
+                      onPartnerTap: _s.online ? _openPartner : null,
                       onToggle: () {
                         AppScope.read(context).tap();
                         setState(() => _tilesOpen = !_tilesOpen);
@@ -596,7 +1021,34 @@ class _DtGameScreenState extends State<DtGameScreen>
                       alignment: Alignment.centerRight,
                       child: Padding(
                         padding: const EdgeInsets.only(right: 14),
-                        child: AnimatedOpacity(
+                        child: _showSkip
+                            ? GestureDetector(
+                                onTap: _skip,
+                                child: Container(
+                                  height: 34,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(17),
+                                    border: Border.all(
+                                        color: AppColors.blue, width: 1.5),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.skip_next_rounded,
+                                          size: 18, color: AppColors.blue),
+                                      const SizedBox(width: 2),
+                                      Text(tr(context, 'skipStep'),
+                                          style: nunito(14,
+                                              weight: FontWeight.w800,
+                                              color: AppColors.blue)),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : AnimatedOpacity(
                           duration: const Duration(milliseconds: 200),
                           opacity: _hasInkSafe && !_busy ? 1 : 0,
                           child: GestureDetector(
@@ -632,12 +1084,39 @@ class _DtGameScreenState extends State<DtGameScreen>
                             }
 
                             return GestureDetector(
-                              onPanStart: (d) =>
-                                  _start(norm(d.localPosition)),
-                              onPanUpdate: (d) =>
-                                  _update(norm(d.localPosition)),
-                              onPanEnd: (_) => _end(),
-                              onPanCancel: _end,
+                              onScaleStart: (d) {
+                                if (d.pointerCount > 1) {
+                                  _pinching = true;
+                                  _dropFingerStroke();
+                                  _pinchBase = _view;
+                                  _pinchFocal = d.localFocalPoint;
+                                  _pinchScale0 = 1;
+                                } else {
+                                  _pinching = false;
+                                  _start(norm(d.localFocalPoint));
+                                }
+                              },
+                              onScaleUpdate: (d) {
+                                if (_pinching || d.pointerCount > 1) {
+                                  if (!_pinching) {
+                                    _pinching = true;
+                                    _dropFingerStroke();
+                                    _pinchBase = _view;
+                                    _pinchFocal = d.localFocalPoint;
+                                    _pinchScale0 = d.scale == 0 ? 1 : d.scale;
+                                  }
+                                  setState(() => _pinchTo(d, size));
+                                } else {
+                                  _update(norm(d.localFocalPoint));
+                                }
+                              },
+                              onScaleEnd: (_) {
+                                if (_pinching) {
+                                  _pinching = false;
+                                } else {
+                                  _end();
+                                }
+                              },
                               child: ClipRect(
                                 child: AnimatedBuilder(
                                   animation: _cam,
@@ -712,7 +1191,21 @@ class _DtGameScreenState extends State<DtGameScreen>
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: ready && _s.online ? _openGift : null,
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: const BoxDecoration(
+                                color: Color(0xFFFFF1D6),
+                                shape: BoxShape.circle),
+                            alignment: Alignment.center,
+                            child: const Text('🎁',
+                                style: TextStyle(fontSize: 21)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         GestureDetector(
                           onTap: ready ? _openChat : null,
                           child: Container(
@@ -796,6 +1289,43 @@ class _DtGameScreenState extends State<DtGameScreen>
                 Positioned.fill(
                     child: CelebrationOverlay(
                         key: ValueKey('p$_step'), praise: _praise!)),
+              // ------------------------------ gifts
+              if (_gift != null)
+                Positioned.fill(
+                  child: GiftShow(
+                    key: ValueKey(_gift!.id + _giftEmoji + '${_giftQueue.length}'),
+                    gift: _gift!,
+                    avatarEmoji: _giftEmoji,
+                    onDone: _giftDone,
+                  ),
+                ),
+              if (_offline) const ReconnectCover(),
+              if (_toast != null)
+                Positioned(
+                  top: 54,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 30),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                          boxShadow: const [
+                            BoxShadow(
+                                color: Color(0x33000000), blurRadius: 10),
+                          ],
+                        ),
+                        child: Text(_toast!,
+                            textAlign: TextAlign.center,
+                            style: nunito(13.5, weight: FontWeight.w800)),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -1236,12 +1766,14 @@ class _PlayerTiles extends StatelessWidget {
     required this.partner,
     required this.partnerDone,
     required this.onToggle,
+    this.onPartnerTap,
   });
   final bool open;
   final int myAvatar;
   final BattlePlayer partner;
   final bool partnerDone;
   final VoidCallback onToggle;
+  final VoidCallback? onPartnerTap;
 
   Widget _tile(BuildContext context, int avatar, String name, bool me) {
     return Container(
@@ -1299,7 +1831,10 @@ class _PlayerTiles extends StatelessWidget {
           children: [
             if (open) ...[
               _tile(context, myAvatar, tr(context, 'you'), true),
-              _tile(context, partner.avatar, partner.name, false),
+              GestureDetector(
+                onTap: onPartnerTap,
+                child: _tile(context, partner.avatar, partner.name, false),
+              ),
             ],
             const Spacer(),
             GestureDetector(

@@ -14,6 +14,7 @@ import '../../widgets/anim.dart';
 import '../../widgets/common.dart';
 import '../dt/dt_lobby_screen.dart';
 import '../global_lobby_screen.dart';
+import '../lobby_screen.dart';
 
 /// Friends tab: header, Friends / Messages / History, search by name or
 /// friend code, Create Room, and an invite-a-friend empty state.
@@ -80,7 +81,8 @@ class _FriendTabState extends State<FriendTab> {
             ),
           ),
           ..._sectionSlivers(s),
-          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+          const SliverToBoxAdapter(
+              child: SizedBox(height: 24 + LobbyScreen.navSpace)),
         ],
       ),
     );
@@ -601,7 +603,9 @@ class _AddFriendSheetState extends State<_AddFriendSheet> {
       });
       return;
     }
+    final isNew = !s.buddyList.any((b) => b.id == found.$1);
     s.addBuddy(found.$1, found.$2, found.$3);
+    if (isNew) s.noteCodeFriend();
     final messenger = ScaffoldMessenger.of(context);
     final msg = tr(context, 'friendAdded', {'name': found.$2});
     Navigator.pop(context);

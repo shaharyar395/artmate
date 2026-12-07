@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/catalog.dart';
+import '../dt/gifts.dart';
 import 'common.dart';
 
 /// The player's own avatar: their photo if they picked one, otherwise the
@@ -63,7 +64,9 @@ class FramedAvatar extends StatelessWidget {
       width: size,
       height: size,
       child: CustomPaint(
-        painter: LeafFramePainter(),
+        painter: frameColors(frame) != null
+            ? RingFramePainter(frameColors(frame)!)
+            : LeafFramePainter(),
         child: Center(child: face),
       ),
     );

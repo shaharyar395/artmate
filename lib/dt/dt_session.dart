@@ -60,8 +60,15 @@ class DtSession {
     chat.value = (seat, text, ++_chatSeq);
   }
 
+  /// Gifts and friend requests from the partner, live (newest last).
+  final ValueNotifier<Map<String, dynamic>?> event = ValueNotifier(null);
+
+  /// Mute chat: the partner's messages are not shown.
+  bool muted = false;
+
   StreamSubscription? _roomSub;
   StreamSubscription? _chatSub;
+  StreamSubscription? _eventSub;
   Timer? _tick;
   _DtBot? _bot;
   bool _started = false;
@@ -79,7 +86,11 @@ class DtSession {
         if (st != null) partnerState.value = st;
       });
       _chatSub = _svc.watchChat(match.roomId).listen((c) {
-        if (c.$1 != mySeat) _addLog(c.$1, cleanChat(c.$2));
+        if (c.$1 != mySeat && !muted) _addLog(c.$1, cleanChat(c.$2));
+      });
+      _eventSub = _svc.watchRoomEvents(match.roomId).listen((e) {
+        final seat = (e['seat'] as num?)?.toInt();
+        if (seat != null && seat != mySeat) event.value = e;
       });
     } else {
       _bot = _DtBot(
@@ -93,6 +104,25 @@ class DtSession {
         if (st.finished && _bot!.chatDone) _tick?.cancel();
       });
     }
+  }
+
+  /// Listens to the room again after the socket comes back.
+  void reattach() {
+    if (!online) return;
+    _roomSub?.cancel();
+    _chatSub?.cancel();
+    _eventSub?.cancel();
+    _roomSub = _svc.watchRoom(match.roomId).listen((m) {
+      final st = m[partnerSeat];
+      if (st != null) partnerState.value = st;
+    });
+    _chatSub = _svc.watchChat(match.roomId).listen((c) {
+      if (c.$1 != mySeat && !muted) _addLog(c.$1, cleanChat(c.$2));
+    });
+    _eventSub = _svc.watchRoomEvents(match.roomId).listen((e) {
+      final seat = (e['seat'] as num?)?.toInt();
+      if (seat != null && seat != mySeat) event.value = e;
+    });
   }
 
   // ------------------------------------------------------------ sending
@@ -128,6 +158,12 @@ class DtSession {
     }
   }
 
+  /// Sends a gift / friend request to the partner (and shows it here too).
+  void sendEvent(Map<String, dynamic> e) {
+    final full = {...e, 'seat': mySeat};
+    if (online) _svc.sendRoomEvent(match.roomId, full);
+  }
+
   Future<void> leave() async {
     if (online) await _svc.leave(match.roomId, mySeat);
   }
@@ -135,7 +171,9 @@ class DtSession {
   void dispose() {
     _roomSub?.cancel();
     _chatSub?.cancel();
+    _eventSub?.cancel();
     _tick?.cancel();
+    event.dispose();
     partnerState.dispose();
     chat.dispose();
     log.dispose();

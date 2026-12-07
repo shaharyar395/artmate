@@ -11,6 +11,7 @@ import '../screens/battle/battle_game_screen.dart';
 import '../screens/dt/dt_game_screen.dart';
 import '../widgets/common.dart';
 import 'battle_service.dart';
+import 'match_link.dart';
 
 /// Keeps this phone visible to other players, and joins a match when another
 /// phone's search picks it — even if this phone is on a different page.
@@ -31,6 +32,8 @@ class _OnlinePlayersState extends State<OnlinePlayers>
     with WidgetsBindingObserver {
   Timer? _pulse;
   StreamSubscription? _invites;
+  StreamSubscription<bool>? _net;
+  bool _restoring = false;
   bool _joining = false;
   bool _foreground = true;
   String _codeSent = '';
@@ -41,7 +44,10 @@ class _OnlinePlayersState extends State<OnlinePlayers>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _pulse = Timer.periodic(const Duration(seconds: 8), (_) => _beat());
-    WidgetsBinding.instance.addPostFrameCallback((_) => _beat());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _beat();
+      if (mounted) await _restoreMatch();
+    });
   }
 
   @override
@@ -49,13 +55,16 @@ class _OnlinePlayersState extends State<OnlinePlayers>
     WidgetsBinding.instance.removeObserver(this);
     _pulse?.cancel();
     _invites?.cancel();
+    _net?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    _beat();
+    _beat().whenComplete(() {
+      if (_foreground) _restoreMatch();
+    });
   }
 
   Future<void> _beat() async {
@@ -81,6 +90,48 @@ class _OnlinePlayersState extends State<OnlinePlayers>
           app.friendCode, app.username, app.avatarIndex);
     }
     _invites ??= svc.watchInvite().listen(_onInvite);
+    _net ??= svc.watchConnected().listen((up) {
+      if (up && _foreground) _restoreMatch();
+    });
+  }
+
+  /// Opens the match again when this phone still has an active room.
+  Future<void> _restoreMatch() async {
+    if (_restoring || _joining || MatchLink.screenOpen || !mounted) return;
+    _restoring = true;
+    try {
+      final saved = await MatchLink.load();
+      if (saved == null || !mounted || MatchLink.screenOpen) return;
+      await ensureBattleOnline();
+      if (!BattleService.instance.isOnline) return;
+      final snap = await BattleService.instance.readRoom(saved.roomId);
+      if (!mounted || MatchLink.screenOpen) return;
+      final nav = widget.navigatorKey.currentState;
+      final ctx = nav?.overlay?.context;
+      if (snap.fate == 'opponent_left') {
+        await MatchLink.clear();
+        if (ctx != null && ctx.mounted) await showOpponentLeftDialog(ctx);
+        return;
+      }
+      if (snap.fate != 'active' || snap.match == null) {
+        if (snap.fate == 'closed') await MatchLink.clear();
+        return;
+      }
+      if (nav == null) return;
+      final info = snap.match!;
+      MatchLink.screenOpen = true;
+      final route = saved.mode == 'battle'
+          ? fadeRoute(BattleGameScreen(match: info, restore: true))
+          : fadeRoute(DtGameScreen(
+              template: dtTemplateById(info.templateId),
+              presetMatch: info,
+              withFriend: saved.withFriend,
+              restore: true,
+            ));
+      await nav.push(route);
+    } finally {
+      _restoring = false;
+    }
   }
 
   /// A friend asked this phone to draw together in their private room.

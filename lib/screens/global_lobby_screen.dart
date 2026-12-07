@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../battle/battle_service.dart';
 import '../core/app_state.dart';
 import '../core/catalog.dart';
+import '../core/country_detect.dart';
 import '../core/dt_catalog.dart';
 import '../core/strings.dart';
 import '../core/theme.dart';
@@ -24,9 +25,8 @@ class GlobalLobbyScreen extends StatefulWidget {
   State<GlobalLobbyScreen> createState() => _GlobalLobbyScreenState();
 }
 
-enum _Filter { all, free, friends }
-
-class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
+class _GlobalLobbyScreenState extends State<GlobalLobbyScreen>
+    with SingleTickerProviderStateMixin {
   BattleService get _svc => BattleService.instance;
 
   List<OnlineUser> _users = const [];
@@ -36,8 +36,24 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
   bool _connecting = true;
   int _seed = 0;
   double _zoom = 1;
-  _Filter _filter = _Filter.all;
+  /// Empty means every country.
+  String _country = '';
+  bool _countriesOpen = false;
   bool _showVisibility = false;
+  Offset _me = const Offset(0.38, 0.30);
+  Offset _walkFrom = const Offset(0.38, 0.30);
+  Offset _walkTo = const Offset(0.38, 0.30);
+  late final AnimationController _walk = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 700))
+    ..addListener(() {
+      final t = Curves.easeInOut.transform(_walk.value);
+      setState(() => _me = Offset.lerp(_walkFrom, _walkTo, t)!);
+    })
+    ..addStatusListener((s) {
+      if (s == AnimationStatus.completed) {
+        _svc.moveInLobby(_me.dx, _me.dy);
+      }
+    });
   bool _emojis = false;
   int _lastSent = 0;
   Timer? _hideVis;
@@ -55,6 +71,13 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
     if (!mounted) return;
     setState(() => _connecting = false);
     if (!_svc.isOnline) return;
+    // Stand somewhere in the sky so other phones can see this one.
+    final uid = _svc.myUid ?? '';
+    final r = math.Random(uid.hashCode);
+    _me = Offset(0.18 + r.nextDouble() * 0.64, 0.16 + r.nextDouble() * 0.38);
+    _walkFrom = _me;
+    _walkTo = _me;
+    _svc.moveInLobby(_me.dx, _me.dy);
     _usersSub = _svc.watchOnline().listen((u) {
       if (mounted) setState(() => _users = u);
     }, onError: (_) {});
@@ -65,6 +88,7 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
 
   @override
   void dispose() {
+    _walk.dispose();
     _usersSub?.cancel();
     _chatSub?.cancel();
     _hideVis?.cancel();
@@ -111,6 +135,24 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
     final t = kDtTemplates[math.Random().nextInt(kDtTemplates.length)];
     Navigator.of(context).push(fadeRoute(
         DtLobbyScreen(template: t, inviteUid: u.uid, inviteName: u.name)));
+  }
+
+  /// Tap someone: walk over and stand next to them. Tap again, once you
+  /// are beside them, to invite, add, or chat.
+  void _walkNear(OnlineUser u) {
+    final spot = _place(u);
+    final beside = Offset(
+      (spot.dx + 0.11).clamp(0.06, 0.90),
+      spot.dy.clamp(0.08, 0.70),
+    );
+    if ((_me - beside).distance < 0.07) {
+      _openUser(u);
+      return;
+    }
+    AppScope.read(context).tap();
+    _walkFrom = _me;
+    _walkTo = beside;
+    _walk.forward(from: 0);
   }
 
   void _openUser(OnlineUser u) {
@@ -177,12 +219,16 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
     final me = _svc.myUid;
     return _users.where((u) {
       if (u.uid == me) return false;
-      return switch (_filter) {
-        _Filter.free => u.status == 'idle',
-        _Filter.friends => app.buddyList.any((b) => b.id == u.uid),
-        _Filter.all => true,
-      };
+      if (_country.isEmpty) return true;
+      return u.country.toUpperCase() == _country;
     }).toList();
+  }
+
+  /// Spot in 0..1. A phone that has not walked yet still gets a stable place.
+  Offset _place(OnlineUser u) {
+    if (u.x != null && u.y != null) return Offset(u.x!, u.y!);
+    final r = math.Random(u.uid.hashCode ^ (_seed * 7919));
+    return Offset(0.08 + r.nextDouble() * 0.84, 0.12 + r.nextDouble() * 0.48);
   }
 
   // ------------------------------------------------------------ build
@@ -198,11 +244,11 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              AppColors.lobbySkyTop,
-              AppColors.lobbySkyMid,
-              AppColors.lobbySkyLow,
+              Color(0xFF7EC8FF),
+              Color(0xFF4DA3F5),
+              Color(0xFF2B7FE0),
             ],
-            stops: [0, 0.55, 1],
+            stops: [0, 0.45, 1],
           ),
         ),
         child: SafeArea(
@@ -222,6 +268,12 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
                           left: 0,
                           right: 0,
                           child: Center(child: _visibilityPill(app)),
+                        ),
+                      if (_countriesOpen)
+                        Positioned(
+                          top: 4,
+                          left: 8,
+                          child: _countryCard(_users),
                         ),
                       if (_connecting)
                         const Center(
@@ -297,39 +349,29 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
           const SizedBox(height: 8),
           Row(
             children: [
-              PopupMenuButton<_Filter>(
-                onSelected: (f) => setState(() => _filter = f),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16)),
-                itemBuilder: (ctx) => [
-                  for (final f in _Filter.values)
-                    PopupMenuItem(
-                      value: f,
-                      child: Text(tr(ctx, _filterKey(f)),
-                          style: nunito(15,
-                              weight: f == _filter
-                                  ? FontWeight.w900
-                                  : FontWeight.w600)),
-                    ),
-                ],
+              GestureDetector(
+                onTap: () =>
+                    setState(() => _countriesOpen = !_countriesOpen),
                 child: Container(
                   height: 34,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.22),
+                    color: Colors.white.withOpacity(0.92),
                     borderRadius: BorderRadius.circular(17),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.public_rounded,
-                          color: Colors.white, size: 18),
+                      Text(
+                          _country.isEmpty ? '🌍' : _flag(_country),
+                          style: const TextStyle(fontSize: 16)),
                       const SizedBox(width: 5),
-                      Text(tr(context, _filterKey(_filter)),
-                          style: nunito(14,
-                              weight: FontWeight.w800, color: Colors.white)),
-                      const Icon(Icons.expand_more_rounded,
-                          color: Colors.white, size: 18),
+                      Text(
+                          _country.isEmpty
+                              ? tr(context, 'filterAll')
+                              : _placeName(_country),
+                          style: nunito(14, weight: FontWeight.w800)),
+                      const Icon(Icons.expand_more_rounded, size: 18),
                     ],
                   ),
                 ),
@@ -351,31 +393,103 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
     );
   }
 
-  static String _filterKey(_Filter f) => switch (f) {
-        _Filter.all => 'filterAll',
-        _Filter.free => 'filterFree',
-        _Filter.friends => 'filterFriends',
-      };
+  Widget _countryCard(List<OnlineUser> people) {
+    final counts = <String, int>{};
+    final names = <String, String>{};
+    for (final u in people) {
+      final c = u.country.toUpperCase();
+      if (c.length != 2) continue;
+      counts[c] = (counts[c] ?? 0) + 1;
+      if (u.countryName.isNotEmpty) names[c] = u.countryName;
+    }
+    final codes = counts.keys.toList()..sort();
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        width: 250,
+        constraints: const BoxConstraints(maxHeight: 320),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: const [
+            BoxShadow(color: Color(0x33000000), blurRadius: 16, offset: Offset(0, 6)),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(tr(context, 'kidsHereNow'),
+                style: nunito(13, weight: FontWeight.w800, color: AppColors.sub)),
+            const SizedBox(height: 6),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  _countryRow('', people.length, selected: _country.isEmpty),
+                  for (final c in codes)
+                    _countryRow(c, counts[c]!,
+                        selected: _country == c, name: names[c]),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-  /// Positions are stable per person (from their id), so avatars don't jump
-  /// when the list refreshes; Shuffle changes the seed.
+  String _placeName(String code) {
+    final c = code.toUpperCase();
+    for (final u in _users) {
+      if (u.country == c && u.countryName.isNotEmpty) return u.countryName;
+    }
+    return countryNameFor(c);
+  }
+
+  Widget _countryRow(String code, int n, {required bool selected, String? name}) {
+    final all = code.isEmpty;
+    return InkWell(
+      onTap: () => setState(() {
+        _country = code;
+        _countriesOpen = false;
+      }),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          children: [
+            Text(all ? '🌍' : _flag(code),
+                style: const TextStyle(fontSize: 18)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                  all ? tr(context, 'filterAll') : (name ?? _placeName(code)),
+                  style: nunito(14.5,
+                      weight: selected ? FontWeight.w900 : FontWeight.w700)),
+            ),
+            Text('$n',
+                style: nunito(13, weight: FontWeight.w700, color: AppColors.sub)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Positions come from each phone. Tap walks you over to stand beside them.
   List<Widget> _avatars(AppState app, List<OnlineUser> others, Size area) {
     final size = 50.0 * _zoom;
-    final top = 60.0;
-    final usableH = math.max(60.0, area.height * 0.58 - top);
     final out = <Widget>[];
-    Offset spot(String id, int i) {
-      final r = math.Random(id.hashCode ^ (_seed * 7919) ^ i);
-      return Offset(
-        8 + r.nextDouble() * math.max(1, area.width - size - 16),
-        top + r.nextDouble() * usableH,
-      );
-    }
+    Offset px(Offset n, double s) => Offset(
+          (n.dx * area.width - s / 2).clamp(4, math.max(4, area.width - s - 4)),
+          (n.dy * area.height * 0.72).clamp(8, math.max(8, area.height * 0.72)),
+        );
 
     final shown = others.take((40 / _zoom).round()).toList();
-    for (var i = 0; i < shown.length; i++) {
-      final u = shown[i];
-      final p = spot(u.uid, 0);
+    final last = _chat.isEmpty ? null : _chat.last;
+    for (final u in shown) {
+      final p = px(_place(u), size);
+      final saying = last != null && last.uid == u.uid;
       out.add(Positioned(
         left: p.dx,
         top: p.dy,
@@ -383,24 +497,56 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
           phase: (u.uid.hashCode % 100) / 100,
           amplitude: 4,
           child: GestureDetector(
-            onTap: () => _openUser(u),
-            child: _Bubble(
-              avatar: u.avatar,
-              size: size,
-              ring: u.status == 'idle'
-                  ? const Color(0xFF7CF29A)
-                  : const Color(0xFFFFC857),
-              friend: app.buddyList.any((b) => b.id == u.uid),
+            onTap: () => _walkNear(u),
+            child: Column(
+              children: [
+                if (saying)
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 110),
+                    margin: const EdgeInsets.only(bottom: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(cleanChat(last.text),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: nunito(10, weight: FontWeight.w700)),
+                  ),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    _Bubble(
+                      avatar: u.avatar,
+                      size: size,
+                      ring: u.status == 'idle'
+                          ? const Color(0xFF7CF29A)
+                          : const Color(0xFFFFC857),
+                      friend: app.buddyList.any((b) => b.id == u.uid),
+                    ),
+                    if (u.country.length == 2)
+                      Positioned(
+                        right: -2,
+                        bottom: -4,
+                        child: Text(_flag(u.country),
+                            style: TextStyle(fontSize: size * 0.36)),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
       ));
     }
-    // Me, a bit bigger, near the top-left third.
+    // Me. Walking animates this spot, then the new place is shared.
     final meSize = 62.0 * _zoom;
+    final mePx = px(_me, meSize);
     out.add(Positioned(
-      left: area.width * 0.30 - meSize / 2,
-      top: top - 8,
+      left: mePx.dx,
+      top: mePx.dy,
       child: GestureDetector(
         onTap: _tapMe,
         child: Opacity(
@@ -518,6 +664,11 @@ class _GlobalLobbyScreenState extends State<GlobalLobbyScreen> {
                     children: [
                       _Bubble(avatar: msgs[i].avatar, size: 24),
                       const SizedBox(width: 6),
+                      if (msgs[i].country.length == 2) ...[
+                        Text(_flag(msgs[i].country),
+                            style: const TextStyle(fontSize: 13)),
+                        const SizedBox(width: 4),
+                      ],
                       Flexible(
                         child: Text.rich(
                           TextSpan(children: [
@@ -847,7 +998,14 @@ class _UserSheet extends StatelessWidget {
   }
 }
 
-/// Bunting flags across the top and two rolling hills at the bottom.
+String _flag(String code) {
+  final c = code.toUpperCase();
+  if (c.length != 2) return '🌍';
+  return String.fromCharCodes(
+      [c.codeUnitAt(0) + 127397, c.codeUnitAt(1) + 127397]);
+}
+
+/// Blue sky, soft clouds, a sun, and the top of the earth.
 class _ScenePainter extends CustomPainter {
   const _ScenePainter();
 
@@ -855,67 +1013,34 @@ class _ScenePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    // Soft sun.
-    canvas.drawCircle(
-        Offset(w * 0.78, h * 0.55),
-        w * 0.22,
-        Paint()
-          ..shader = const RadialGradient(colors: [
-            Color(0x66FFF3C4),
-            Color(0x00FFF3C4),
-          ]).createShader(Rect.fromCircle(
-              center: Offset(w * 0.78, h * 0.55), radius: w * 0.22)));
-    // Bunting.
-    const flags = [
-      Color(0xFFFF7A59),
-      Color(0xFFFFC93C),
-      Color(0xFF14B8A6),
-      Color(0xFFFFFFFF),
-      Color(0xFF7CC6FF),
-    ];
-    final line = Paint()
-      ..color = Colors.white70
-      ..strokeWidth = 1.5
-      ..style = PaintingStyle.stroke;
-    for (var row = 0; row < 2; row++) {
-      final y0 = 18.0 + row * 20;
-      final sag = 18.0 - row * 6;
-      double yAt(double x) =>
-          y0 + math.sin(math.pi * x / w) * sag;
-      final path = Path()..moveTo(0, yAt(0));
-      for (var x = 0.0; x <= w; x += 8) {
-        path.lineTo(x, yAt(x));
-      }
-      canvas.drawPath(path, line);
-      const step = 26.0;
-      var i = row * 2;
-      for (var x = 10.0 + row * 13; x < w - 6; x += step) {
-        final y = yAt(x);
-        final p = Path()
-          ..moveTo(x - 7, y)
-          ..lineTo(x + 7, y)
-          ..lineTo(x, y + 14)
-          ..close();
-        canvas.drawPath(p, Paint()..color = flags[i++ % flags.length]);
-      }
+    void cloud(double x, double y, double s) {
+      final p = Paint()..color = Colors.white.withOpacity(0.92);
+      canvas.drawCircle(Offset(x, y), s, p);
+      canvas.drawCircle(Offset(x + s * 0.9, y + s * 0.15), s * 0.75, p);
+      canvas.drawCircle(Offset(x - s * 0.85, y + s * 0.2), s * 0.65, p);
     }
-    // Hills.
-    final back = Path()
-      ..moveTo(0, h * 0.70)
-      ..quadraticBezierTo(w * 0.25, h * 0.60, w * 0.55, h * 0.68)
-      ..quadraticBezierTo(w * 0.85, h * 0.75, w, h * 0.64)
-      ..lineTo(w, h)
-      ..lineTo(0, h)
-      ..close();
-    canvas.drawPath(back, Paint()..color = const Color(0xFF2E7FD1));
-    final front = Path()
-      ..moveTo(0, h * 0.80)
-      ..quadraticBezierTo(w * 0.35, h * 0.70, w * 0.70, h * 0.79)
-      ..quadraticBezierTo(w * 0.88, h * 0.84, w, h * 0.78)
-      ..lineTo(w, h)
-      ..lineTo(0, h)
-      ..close();
-    canvas.drawPath(front, Paint()..color = const Color(0xFF1F5FBF));
+
+    cloud(w * 0.22, h * 0.08, 26);
+    cloud(w * 0.72, h * 0.16, 22);
+    cloud(w * 0.48, h * 0.42, 18);
+    canvas.drawCircle(
+      Offset(w * 0.86, h * 0.10),
+      22,
+      Paint()..color = const Color(0xFFFFE08A),
+    );
+    final earth = Offset(w * 0.5, h * 1.05);
+    final radius = w * 0.95;
+    canvas.drawCircle(earth, radius, Paint()..color = const Color(0xFF2E8BFF));
+    canvas.drawCircle(
+      Offset(earth.dx - w * 0.15, earth.dy - radius * 0.25),
+      radius * 0.28,
+      Paint()..color = const Color(0xFF7ED37A),
+    );
+    canvas.drawCircle(
+      Offset(earth.dx + w * 0.22, earth.dy - radius * 0.18),
+      radius * 0.22,
+      Paint()..color = const Color(0xFF8FE08A),
+    );
   }
 
   @override
